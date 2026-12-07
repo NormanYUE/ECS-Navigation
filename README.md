@@ -11,10 +11,10 @@ Ember ECS 框架的导航包：导航网格烘焙、分层寻路与双层 ORCA �
 `manifest.json` 里加依赖：
 
 ```json
-"com.ember.navigation": "https://github.com/NormanYUE/Ember-Navigation.git"
+"com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-依赖 `com.ember.ecs` 1.11.0、`com.ember.core` 2.1.0、`com.ember.collision` 0.3.0。
+依赖 `com.ember.ecs` 1.16.0、`com.ember.core` 2.1.8、`com.ember.collision` 1.0.17。
 
 > **Unity 2022 在 Apple Silicon + CLT 27.0 上拉不下来**：UPM 辅助进程是 x86_64，
 > 而新 CLT 的 `libxcrun` 只剩 arm64。装转发脚本或改用 Unity 6，详见仓库 issue。
@@ -133,4 +133,5 @@ if (world.TryGetNavWorld(out var nav) && nav.IsReady)
 ## 说明
 
 - 版本号使用纯 `a.b.c`。
-- 本仓库只存放编译产物与文档，源码在私有仓库维护。
+- 仓库根即包根（`package.json` / `Runtime/` / `Editor/` / `tests/` 都在根），以源码形式发布；
+  `dotnet~/`、`docs~/`、`Libs~/` 是开发用目录，`~` 后缀让 Unity 忽略导入。
