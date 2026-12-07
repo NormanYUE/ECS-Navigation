@@ -17,8 +17,11 @@ namespace Ember.Navigation
     /// 而这里的情形是代理已经被别人推到了墙里 —— 需要的是一次确定性的纠正，不是再给一个力。
     ///
     /// <b>注册位置</b>：必须在<b>积分之后</b>（代理位置已更新）且在同一 tick 内。
-    /// 包内不放进任何系统组 —— 各家的积分系统不同，由消费方在积分系统之后注册：
-    /// <code>ticker.Register&lt;NavProjectionSystem&gt;();</code>
+    /// 用 <see cref="NavProjectionGroup"/> 统一注册，那条组注释写明了为什么不能放进避障组：
+    /// <code>ticker.Register&lt;NavProjectionGroup&gt;();   // 积分之后</code>
+    ///
+    /// <b>不注册 = 允许永久穿墙</b>：被挤进墙里的代理不会自己出来，起点不可走时寻路直接失败、
+    /// 不重试。10k 单位实测：关闭后穿墙率随时间单调累积（4.2% → 30.9% → 38.3%）。
     ///
     /// 串行实现：需要读 World 托管侧缓冲（非 job-safe），与 <see cref="NavDynamicObstacleSystem"/> 同理。
     ///
