@@ -14,7 +14,7 @@ Ember ECS 框架的导航包：导航网格烘焙、分层寻路与双层 ORCA �
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-依赖 `com.ember.ecs` 1.16.0、`com.ember.core` 2.1.8、`com.ember.collision` 1.0.17。
+依赖 `com.ember.ecs` 1.16.0、`com.ember.core` 2.1.9、`com.ember.collision` 1.0.18。
 
 > **Unity 2022 在 Apple Silicon + CLT 27.0 上拉不下来**：UPM 辅助进程是 x86_64，
 > 而新 CLT 的 `libxcrun` 只剩 arm64。装转发脚本或改用 Unity 6，详见仓库 issue。

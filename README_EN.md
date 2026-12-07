@@ -14,7 +14,7 @@ Add the dependency to your `manifest.json`:
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-Depends on `com.ember.ecs` 1.16.0, `com.ember.core` 2.1.8 and `com.ember.collision` 1.0.17.
+Depends on `com.ember.ecs` 1.16.0, `com.ember.core` 2.1.9 and `com.ember.collision` 1.0.18.
 
 > **Unity 2022 cannot pull this on Apple Silicon with CLT 27.0**: the UPM helper process is x86_64 while
 > the new CLT ships an arm64-only `libxcrun`. Install a forwarding shim or move to Unity 6.

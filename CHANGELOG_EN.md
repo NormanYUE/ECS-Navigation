@@ -4,6 +4,54 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.5.0] — P9: incremental pathfinding, compact cluster graph, parallel baking
+
+### Added
+
+- **`NavIndexedHeap`**: an indexed binary heap with decrease-key, replacing the lazy-deletion heap used
+  by A* and the cluster search. Each node sits in the heap at most once, so the heap capacity drops from
+  `voxels × 8` to `max(voxels, 1024)` — the 8× was headroom for duplicate pushes. Memory is O(V) with a
+  small constant instead of 8×.
+- **`NavBlobCodec`**: compact encode/decode primitives for the blob cluster segments (hand-written
+  little-endian; the 10-byte stride is not 4-byte aligned).
+
+### Changed
+
+- **Blob format v3 → v4**: cluster indices (`OtherCluster` / `ClusterA` / `ClusterB`) are stored as
+  16-bit when the cluster count is ≤ 65535 and fall back to 32-bit per segment otherwise; the width is
+  recorded in the header as `ClusterIndexBits`. Portals go from 12 to 10 bytes and edges from 20 to 16,
+  shrinking the cluster segments by 16.7% and the whole blob by 2.2%–8.4%. **v3 files remain readable**:
+  the 32-bit path is byte-identical to the v3 native layout, and the width is derived from the version
+  rather than trusted from old files. Runtime structs and API are unchanged; expansion happens on load.
+- Dependencies raised: `com.ember.core` 2.1.8 → 2.1.9 and `com.ember.collision` 1.0.17 → 1.0.18
+  (both are metadata/dependency-only releases with no API changes).
+
+### Performance
+
+- **Cluster edge deduplication: O(portals × edges) → O(portals).** Portals are emitted in pairs, so the
+  first occurrence of a key `(a,b)` is always inside cluster a's own portal segment; a single pass with a
+  generation-tagged table indexed by cluster id therefore deduplicates without sorting or hashing, and
+  its edge order is still first-occurrence order — output stays bit-identical. Worst measured case
+  (1.19M portals / 11.5k edges): 1600 ms → 73.3 ms (21.8×).
+- **Generation-based pathfinding buffers**: a search no longer clears all of `G` / `Parent`, only the
+  nodes it touches. The epoch lives in `NavPathWorkspace` — putting it in the per-tick `Context` would
+  restart the counter and collide with stale tags.
+- **Slab-parallel distance-field baking**: the grid is split along one axis into slabs aligned to
+  8-voxel linear indices, so each slab writes disjoint `distance` / `occupancy` ranges — no atomics,
+  deterministic. Measured on a 128×32×128 grid with 100 colliders: 752.6 ms → 64.1 ms (M5 Pro, 18 cores,
+  CoreCLR; bit-identical to the serial path). Small grids fall back to serial.
+- Distance field / occupancy initialization now writes 64-bit words: 0.14 ms → 0.06 ms.
+- Waypoint sweeping no longer allocates `Allocator.Temp` and scans the whole map every frame; it runs
+  every 30 ticks with a reused container, and liveness now uses the version-aware `IsAlive(Entity)`.
+
+### Notes
+
+- `ShapeQuery.ClosestPoint` accounts for ~95% of bake time; optimizing the inner loop caps out at ~5%.
+  The "x incremental float advance" and "float4 four voxels at a time" variants tried this round were
+  **not** kept: the former is only bit-exact for particular voxel sizes, the latter is slower and not
+  bit-exact.
+- `Parallel.For` does not depend on the Unity runtime, so CLI tests and Unity run the same parallel path.
+
 ## [0.4.2] — Package layout: development files hidden from Unity
 
 ### Changed
