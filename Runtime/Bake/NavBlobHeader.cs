@@ -9,8 +9,18 @@ namespace Ember.Navigation
     /// </summary>
     public unsafe struct NavBlobHeader
     {
-        /// <summary>当前 blob 格式版本。v3 起持久化连通度（求解器展开邻居时要用）。</summary>
-        public const int CurrentVersion = 3;
+        /// <summary>
+        /// 当前 blob 格式版本。
+        /// v3 起持久化连通度（求解器展开邻居时要用）；
+        /// v4 起簇段（门户 / 边 / 边门户）的簇下标可缩成 16 位（见 <see cref="ClusterIndexBits"/>）。
+        /// </summary>
+        public const int CurrentVersion = 4;
+
+        /// <summary>
+        /// 仍可加载的最低版本。v3 文件的簇段是旧的原生布局（簇下标 32 位），
+        /// 读路径只要按 32 位展开就完全兼容，不必强制重新烘焙。
+        /// </summary>
+        public const int MinSupportedVersion = 3;
 
         /// <summary>魔数 "NAVB"（小端 0x4E415642），校验文件类型。</summary>
         public const uint Magic = 0x4E415642;
@@ -71,5 +81,17 @@ namespace Ember.Navigation
 
         /// <summary>各段字节长度。</summary>
         public fixed long SegmentLengths[(int)NavBlobSegment.Count];
+
+        /// <summary>
+        /// 簇段里 <c>OtherCluster</c> / <c>ClusterA</c> / <c>ClusterB</c> 的存储位宽：16 或 32。
+        ///
+        /// <b>为什么放在结构体末尾</b>：v3 文件的头部前缀与之逐字节相同（偏移表仍在同一位置），
+        /// 读 v3 时只需按 <see cref="Version"/> 判定走 32 位路径，本字段不被信任。
+        /// 放在中间会挪动两段 fixed 偏移表，反而让 v3 读存在性成本变高。
+        ///
+        /// 只缩簇下标，不缩体素下标（<c>VoxelA</c> / <c>VoxelB</c>）：大世界体素数远超 65535，
+        /// 盲目降位会让门户指向错格子。
+        /// </summary>
+        public int ClusterIndexBits;
     }
 }

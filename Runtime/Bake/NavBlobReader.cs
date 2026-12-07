@@ -35,9 +35,54 @@ namespace Ember.Navigation
         {
             var header = ReadHeader(blob);
             if (header.MagicValue != NavBlobHeader.Magic) return Status.BadMagic;
-            if (header.Version != NavBlobHeader.CurrentVersion) return Status.BadVersion;
+            if (header.Version < NavBlobHeader.MinSupportedVersion
+                || header.Version > NavBlobHeader.CurrentVersion) return Status.BadVersion;
             if (header.Dimension != expectedDimension) return Status.BadDimension;
             return Status.Ok;
+        }
+
+        /// <summary>
+        /// 解析簇段位宽（16 / 32）。
+        ///
+        /// v3 文件没有该字段，只能从版本推：v3 的簇段就是旧的原生布局，即 32 位。
+        /// 于是 v3 / v4 共用同一条展开路径（32 位路径就是 memcpy），旧烘焙产物不用重烤。
+        /// </summary>
+        public static int ResolveClusterIndexBits(in NavBlobHeader header) =>
+            header.Version >= 4 ? header.ClusterIndexBits : 32;
+
+        /// <summary>
+        /// 边门户元素个数。
+        ///
+        /// 不能再用「段字节长度 / sizeof(NavPortal)」推断：v4 的门户元素步长是 10 或 12 字节。
+        /// 语义上它恒等于有向门户数的一半（每个无向开口只在 min 侧保留一条）。
+        /// </summary>
+        public static int EdgePortalCount(in NavBlobHeader header) => header.PortalCount / 2;
+
+        /// <summary>
+        /// 展开簇门户段（v4 紧凑编码 → 原生 <see cref="NavPortal"/> 数组）。
+        /// 调用方保证 <paramref name="destination"/> 至少能放下 <paramref name="count"/> 个元素。
+        /// </summary>
+        public static void ReadClusterPortals(byte* blob, NavPortal* destination, int count)
+        {
+            var header = ReadHeader(blob);
+            NavBlobCodec.ReadPortals(blob + header.SegmentOffsets[(int)NavBlobSegment.ClusterPortals],
+                destination, count, ResolveClusterIndexBits(in header));
+        }
+
+        /// <summary>展开簇边段（v4 紧凑编码 → 原生 <see cref="NavClusterEdge"/> 数组）。</summary>
+        public static void ReadClusterEdges(byte* blob, NavClusterEdge* destination, int count)
+        {
+            var header = ReadHeader(blob);
+            NavBlobCodec.ReadEdges(blob + header.SegmentOffsets[(int)NavBlobSegment.ClusterEdges],
+                destination, count, ResolveClusterIndexBits(in header));
+        }
+
+        /// <summary>展开边门户紧凑表（v4 紧凑编码 → 原生 <see cref="NavPortal"/> 数组）。</summary>
+        public static void ReadEdgePortals(byte* blob, NavPortal* destination, int count)
+        {
+            var header = ReadHeader(blob);
+            NavBlobCodec.ReadPortals(blob + header.SegmentOffsets[(int)NavBlobSegment.EdgePortals],
+                destination, count, ResolveClusterIndexBits(in header));
         }
 
         /// <summary>取段数据指针（不做范围校验，调用方保证头部已 Validate）。</summary>

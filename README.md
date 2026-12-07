@@ -11,10 +11,10 @@ Ember ECS 框架的导航包：导航网格烘焙、分层寻路与双层 ORCA �
 `manifest.json` 里加依赖：
 
 ```json
-"com.ember.navigation": "https://github.com/NormanYUE/Ember-Navigation.git"
+"com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-依赖 `com.ember.ecs` 1.11.0、`com.ember.core` 2.1.0、`com.ember.collision` 0.3.0。
+依赖 `com.ember.ecs` 1.16.0、`com.ember.core` 2.1.9、`com.ember.collision` 1.0.18。
 
 > **Unity 2022 在 Apple Silicon + CLT 27.0 上拉不下来**：UPM 辅助进程是 x86_64，
 > 而新 CLT 的 `libxcrun` 只剩 arm64。装转发脚本或改用 Unity 6，详见仓库 issue。
@@ -129,8 +129,13 @@ if (world.TryGetNavWorld(out var nav) && nav.IsReady)
   多 World 并行时会互相覆盖；并行化前需要搬进 `Context`。
 - 编辑器工具（烘焙窗口、标注体编辑、网格可视化）以 `Editor/Ember.Navigation.Editor.dll` 随包提供，
   无需手动拷贝源码。
+- **blob 格式 v4 起簇段是紧凑编码**：簇数 ≤ 65535 时门户 / 边的簇下标按 16 位落盘
+  （门户 12 → 10 B、边 20 → 16 B），加载时展开回原生 `NavPortal` / `NavClusterEdge`，
+  运行期结构与 API 不娈。读 v3 旧文件仍支持（按 32 位旧布局展开）；想拿到紧凑段的好处需重新烘焙。
+  体素下标不降位（可能超过 65535）。
 
 ## 说明
 
 - 版本号使用纯 `a.b.c`。
-- 本仓库只存放编译产物与文档，源码在私有仓库维护。
+- 仓库根即包根（`package.json` / `Runtime/` / `Editor/` / `tests/` 都在根），以源码形式发布；
+  `dotnet~/`、`docs~/`、`Libs~/` 是开发用目录，`~` 后缀让 Unity 忽略导入。

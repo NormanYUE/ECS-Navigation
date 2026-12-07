@@ -13,9 +13,9 @@ namespace Ember.Navigation
     /// <b>动态障碍系统读碰撞快照</b>，故碰撞宽相必须在本组之前跑完
     /// （同一 ticker 内先注册碰撞系统组）。快照未就绪时本组整帧跳过，不会读到半成品。
     ///
-    /// 流场缓存已在本组维护，但 <see cref="NavPathSystem"/> 尚未改走它 ——
-    /// 当前每个请求仍跑分层 A*，流场梯度可供业务侧直接查询
-    /// （<c>NavWorldView.TryGetFlowNext</c>）。把它接成寻路的下游快速路径是下一步。
+    /// 流场缓存已在本组维护，<see cref="NavPathSystem"/> 也会先查「同目标、已完成」的流场槽：
+    /// 命中就用 <c>TryExtractFlowPath</c> 直接取路径，未命中或尚未建完再跑分层 A*。
+    /// 梯度本身也开放给业务侧直接查询（<c>NavWorldView.TryGetFlowNext</c>）。
     /// </summary>
     public sealed class NavSystemGroup : SystemGroup
     {

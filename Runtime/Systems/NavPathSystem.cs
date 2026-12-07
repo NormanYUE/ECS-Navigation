@@ -48,6 +48,17 @@ namespace Ember.Navigation
         private readonly NavPathWorkspace m_Workspace = new();
         private NativeParallelHashMap<Entity, BufferHandle> m_Paths;
 
+        /// <summary>已销毁待回收的实体，复用容器：清扫不再每帧分配 Temp 数组。</summary>
+        private NativeList<Entity> m_DeadPaths;
+
+        /// <summary>
+        /// 清扫间隔（tick）。实体销毁与航点回收之间最多差这么多帧 —— 句柄有界泄漏，
+        /// 代价是所有在建路径的地图扫描从每帧一次摊到 1/30。
+        /// </summary>
+        private const int SweepInterval = 30;
+
+        private int m_SweepCountdown;
+
         protected override void DeclareAccess(AccessBuilder access) => access
             .Write<NavRequest>()
             .Write<NavPathState>()
@@ -62,6 +73,7 @@ namespace Ember.Navigation
         {
             m_Workspace.Dispose();
             if (m_Paths.IsCreated) m_Paths.Dispose();
+            if (m_DeadPaths.IsCreated) m_DeadPaths.Dispose();
             base.OnDestroy();
         }
 
@@ -80,7 +92,11 @@ namespace Ember.Navigation
             if (!m_Workspace.Matches(grid.VoxelCount, state.ClusterNodeCount))
                 m_Workspace.Rebuild(grid.VoxelCount, state.ClusterNodeCount);
 
-            SweepDeadPaths(world);
+            if (--m_SweepCountdown <= 0)
+            {
+                SweepDeadPaths(world);
+                m_SweepCountdown = SweepInterval;
+            }
 
             ReadOnlyChunkList chunks = world.CompileQuery(m_Query).GetChunks();
             unsafe
@@ -280,23 +296,32 @@ namespace Ember.Navigation
             return created;
         }
 
-        /// <summary>回收已销毁实体的航点 buffer。</summary>
+        /// <summary>
+        /// 回收已销毁实体的航点 buffer。
+        ///
+        /// 走到这里的是「按版本判活」的 <c>IsAlive(Entity)</c>：索引被复用的旧句柄同样算死，
+        /// 只比索引会把新实体的 buffer 一直挂在旧句柄上。枚举不分配，先收集再删
+        /// （迭代期间改容器是未定义行为），收集容器本身跨帧复用。
+        /// </summary>
         private void SweepDeadPaths(World world)
         {
             if (!m_Paths.IsCreated || m_Paths.IsEmpty) return;
 
-            var pairs = m_Paths.GetKeyValueArrays(Allocator.Temp);
-            for (int i = 0; i < pairs.Keys.Length; i++)
-            {
-                Entity entity = pairs.Keys[i];
-                if (world.Exists(entity)) continue;
+            if (!m_DeadPaths.IsCreated) m_DeadPaths = new NativeList<Entity>(16, Allocator.Persistent);
+            m_DeadPaths.Clear();
 
-                BufferHandle handle = pairs.Values[i];
+            foreach (var pair in m_Paths)
+            {
+                if (!world.IsAlive(pair.Key)) m_DeadPaths.Add(pair.Key);
+            }
+
+            for (int i = 0; i < m_DeadPaths.Length; i++)
+            {
+                Entity entity = m_DeadPaths[i];
+                if (!m_Paths.TryGetValue(entity, out BufferHandle handle)) continue;
                 if (!handle.IsNull) world.DestroyBuffer<float3>(handle);
                 m_Paths.Remove(entity);
             }
-
-            pairs.Dispose();
         }
 
         private unsafe NavHpaPathfinder.Context BuildContext(World world, in NavGrid grid, in NavWorld state) => new()
@@ -315,8 +340,11 @@ namespace Ember.Navigation
             VoxelNodes = (int*)world.GetBuffer<int>(state.VoxelNodes).UnsafePtr,
             ClusterG = (float*)m_Workspace.ClusterG.GetUnsafePtr(),
             ClusterParent = (int*)m_Workspace.ClusterParent.GetUnsafePtr(),
+            ClusterVisitedStamps = (int*)m_Workspace.ClusterStamps.GetUnsafePtr(),
+            ClusterEpoch = (int*)m_Workspace.ClusterEpoch.GetUnsafePtr(),
             ClusterHeapF = (float*)m_Workspace.ClusterHeapF.GetUnsafePtr(),
             ClusterHeapV = (int*)m_Workspace.ClusterHeapVoxels.GetUnsafePtr(),
+            ClusterHeapPositions = (int*)m_Workspace.ClusterHeapPositions.GetUnsafePtr(),
             ClusterHeapCapacity = m_Workspace.ClusterHeapF.Length,
             ClusterPath = (int*)m_Workspace.ClusterPath.GetUnsafePtr(),
             ClusterPathCapacity = m_Workspace.ClusterPath.Length,
@@ -329,9 +357,12 @@ namespace Ember.Navigation
                 Costs = (byte*)world.GetBuffer<byte>(state.Cost).UnsafePtr,
                 G = (float*)m_Workspace.AStarG.GetUnsafePtr(),
                 Parent = (int*)m_Workspace.AStarParent.GetUnsafePtr(),
+                VisitedStamps = (int*)m_Workspace.AStarStamps.GetUnsafePtr(),
+                Epoch = (int*)m_Workspace.AStarEpoch.GetUnsafePtr(),
                 VoxelNodes = (int*)world.GetBuffer<int>(state.VoxelNodes).UnsafePtr,
                 HeapF = (float*)m_Workspace.AStarHeapF.GetUnsafePtr(),
                 HeapVoxels = (int*)m_Workspace.AStarHeapVoxels.GetUnsafePtr(),
+                HeapPositions = (int*)m_Workspace.AStarHeapPositions.GetUnsafePtr(),
                 HeapCapacity = m_Workspace.AStarHeapF.Length,
                 HeapCount = 0,
                 RequiredLevel = 0,

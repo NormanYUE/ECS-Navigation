@@ -170,6 +170,129 @@ namespace Ember.Navigation.Tests
         }
 
         [Test]
+        public void Blob_ClusterSegments_CompactEncoding_RoundTrips()
+        {
+            var input = MakeInput();
+            Bake(in input, MakeRoomColliders(), out var blob, out _);
+            byte* b = blob.As<byte>();
+
+            var header = NavBlobReader.ReadHeader(b);
+            var grid = NavBlobReader.GridOf(in header);
+            int bits = NavBlobReader.ResolveClusterIndexBits(in header);
+            int nodeCount = header.ClusterNodeCount;
+            int portalCount = header.PortalCount;
+            int edgeCount = header.ClusterEdgeCount;
+            int edgePortalCount = NavBlobReader.EdgePortalCount(in header);
+
+            Assert.That(header.Version, Is.EqualTo(NavBlobHeader.CurrentVersion));
+            Assert.That(bits, Is.EqualTo(16), "小世界的簇下标必须按 16 位落盘");
+            Assert.That(header.ClusterIndexBits, Is.EqualTo(NavBlobWriter.ClusterIndexBits(nodeCount)));
+            Assert.That(NavBlobWriter.ClusterIndexBits(ushort.MaxValue), Is.EqualTo(16));
+            Assert.That(NavBlobWriter.ClusterIndexBits(ushort.MaxValue + 1), Is.EqualTo(32));
+
+            // 段字节数：紧凑编码真的生效（门户 12 → 10 B、边 20 → 16 B），节点表不缩。
+            Assert.That(NavBlobReader.SegmentLength(b, NavBlobSegment.ClusterPortals),
+                Is.EqualTo((long)portalCount * 10));
+            Assert.That(NavBlobReader.SegmentLength(b, NavBlobSegment.ClusterEdges),
+                Is.EqualTo((long)edgeCount * 16));
+            Assert.That(NavBlobReader.SegmentLength(b, NavBlobSegment.EdgePortals),
+                Is.EqualTo((long)edgePortalCount * 10));
+            Assert.That(NavBlobReader.SegmentLength(b, NavBlobSegment.ClusterNodes),
+                Is.EqualTo((long)nodeCount * sizeof(NavClusterNode)));
+
+            // 展开段（节点表仍为原生布局，直接拷）。
+            using var expandedNodes = TestMemory.Alloc((long)nodeCount * sizeof(NavClusterNode) + 8);
+            using var expandedPortals = TestMemory.Alloc((long)portalCount * sizeof(NavPortal) + 8);
+            using var expandedEdges = TestMemory.Alloc((long)edgeCount * sizeof(NavClusterEdge) + 8);
+            using var expandedEdgePortals = TestMemory.Alloc((long)edgePortalCount * sizeof(NavPortal) + 8);
+
+            var nodeSrc = (NavClusterNode*)NavBlobReader.Segment(b, NavBlobSegment.ClusterNodes);
+            for (int i = 0; i < nodeCount; i++) expandedNodes.As<NavClusterNode>()[i] = nodeSrc[i];
+            NavBlobReader.ReadClusterPortals(b, expandedPortals.As<NavPortal>(), portalCount);
+            NavBlobReader.ReadClusterEdges(b, expandedEdges.As<NavClusterEdge>(), edgeCount);
+            NavBlobReader.ReadEdgePortals(b, expandedEdgePortals.As<NavPortal>(), edgePortalCount);
+
+            // 参考量：拿 blob 里的 VoxelNodes / Region 段重新构建簇图（两者都是原生段）。
+            int* voxelNodes = (int*)NavBlobReader.Segment(b, NavBlobSegment.VoxelNodes);
+            int* regionIds = (int*)NavBlobReader.Segment(b, NavBlobSegment.Region);
+            var counts = NavClusterGraphBuilder.Count(in grid, voxelNodes, regionIds, nodeCount);
+            Assert.That(counts.Portals, Is.EqualTo(portalCount));
+            Assert.That(counts.EdgesBound, Is.EqualTo(edgePortalCount));
+
+            using var rebuiltNodes = TestMemory.Alloc((long)counts.Nodes * sizeof(NavClusterNode) + 8);
+            using var rebuiltPortals = TestMemory.Alloc((long)counts.Portals * sizeof(NavPortal) + 8);
+            using var rebuiltEdges = TestMemory.Alloc((long)counts.EdgesBound * sizeof(NavClusterEdge) + 8);
+            using var edgeKeys = TestMemory.Alloc((long)counts.EdgesBound * sizeof(long) + 8);
+            using var edgeCounts = TestMemory.Alloc((long)counts.EdgesBound * sizeof(int) + 8);
+            using var rebuiltEdgePortals = TestMemory.Alloc((long)counts.Portals / 2 * sizeof(NavPortal) + 8);
+            using var scratch = TestMemory.Alloc((long)counts.Nodes * 2 * sizeof(int) + 8);
+
+            int rebuiltEdgeCount = NavClusterGraphBuilder.Build(in grid, voxelNodes, regionIds,
+                counts.Nodes, scratch.As<int>(), rebuiltNodes.As<NavClusterNode>(),
+                rebuiltPortals.As<NavPortal>(), rebuiltEdges.As<NavClusterEdge>(), edgeKeys.As<long>(),
+                edgeCounts.As<int>(), rebuiltEdgePortals.As<NavPortal>());
+            Assert.That(rebuiltEdgeCount, Is.EqualTo(edgeCount));
+
+            // 逐字段对拍：展开的值必须与原始簇图完全一致（编码 / 解码无损）。
+            var en = expandedNodes.As<NavClusterNode>();
+            var rn = rebuiltNodes.As<NavClusterNode>();
+            for (int i = 0; i < nodeCount; i++)
+            {
+                Assert.That(en[i].TileIndex, Is.EqualTo(rn[i].TileIndex), $"node {i} TileIndex");
+                Assert.That(en[i].RegionId, Is.EqualTo(rn[i].RegionId), $"node {i} RegionId");
+                Assert.That(en[i].PortalStart, Is.EqualTo(rn[i].PortalStart), $"node {i} PortalStart");
+                Assert.That(en[i].PortalCount, Is.EqualTo(rn[i].PortalCount), $"node {i} PortalCount");
+            }
+
+            var ep = expandedPortals.As<NavPortal>();
+            var rp = rebuiltPortals.As<NavPortal>();
+            for (int i = 0; i < portalCount; i++)
+            {
+                Assert.That(ep[i].VoxelA, Is.EqualTo(rp[i].VoxelA), $"portal {i} VoxelA");
+                Assert.That(ep[i].VoxelB, Is.EqualTo(rp[i].VoxelB), $"portal {i} VoxelB");
+                Assert.That(ep[i].OtherCluster, Is.EqualTo(rp[i].OtherCluster), $"portal {i} OtherCluster");
+            }
+
+            var ee = expandedEdges.As<NavClusterEdge>();
+            var re = rebuiltEdges.As<NavClusterEdge>();
+            for (int i = 0; i < edgeCount; i++)
+            {
+                Assert.That(ee[i].ClusterA, Is.EqualTo(re[i].ClusterA), $"edge {i} ClusterA");
+                Assert.That(ee[i].ClusterB, Is.EqualTo(re[i].ClusterB), $"edge {i} ClusterB");
+                Assert.That(ee[i].Weight, Is.EqualTo(re[i].Weight), $"edge {i} Weight");
+                Assert.That(ee[i].PortalStart, Is.EqualTo(re[i].PortalStart), $"edge {i} PortalStart");
+                Assert.That(ee[i].PortalCount, Is.EqualTo(re[i].PortalCount), $"edge {i} PortalCount");
+            }
+
+            var eep = expandedEdgePortals.As<NavPortal>();
+            var rep = rebuiltEdgePortals.As<NavPortal>();
+            for (int i = 0; i < edgePortalCount; i++)
+            {
+                Assert.That(eep[i].VoxelA, Is.EqualTo(rep[i].VoxelA), $"edge portal {i} VoxelA");
+                Assert.That(eep[i].VoxelB, Is.EqualTo(rep[i].VoxelB), $"edge portal {i} VoxelB");
+                Assert.That(eep[i].OtherCluster, Is.EqualTo(rep[i].OtherCluster), $"edge portal {i} OtherCluster");
+            }
+
+            blob.Dispose();
+        }
+
+        [Test]
+        public void ComputeSizes_ClusterSegments_FollowIndexWidth()
+        {
+            // 簇下标 16 位：门户 10 B / 边 16 B；越过 65535 簇后回退 32 位：12 B / 20 B。
+            var narrow = NavBlobWriter.ComputeSizes(1000, 8, 64, 400, 100, 0);
+            Assert.That(narrow.ClusterPortals, Is.EqualTo(400L * 10));
+            Assert.That(narrow.ClusterEdges, Is.EqualTo(100L * 16));
+            Assert.That(narrow.EdgePortals, Is.EqualTo(200L * 10));
+            Assert.That(narrow.ClusterNodes, Is.EqualTo(64L * sizeof(NavClusterNode)));
+
+            var wide = NavBlobWriter.ComputeSizes(1000, 8, ushort.MaxValue + 1, 400, 100, 0);
+            Assert.That(wide.ClusterPortals, Is.EqualTo(400L * 12));
+            Assert.That(wide.ClusterEdges, Is.EqualTo(100L * 20));
+            Assert.That(wide.EdgePortals, Is.EqualTo(200L * 12));
+        }
+
+        [Test]
         public void Validate_RejectsWrongDimension()
         {
             var input = MakeInput();

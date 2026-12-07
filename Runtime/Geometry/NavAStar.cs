@@ -6,7 +6,13 @@ namespace Ember.Navigation
     /// 体素级 A*（纯算法，裸指针）：可行走判定 / 代价层 / 可选簇约束
     /// （RestrictNode ≥ 0 时只扩展到 voxel→node 等于该值的格 —— 簇内细化用）。
     /// 分帧：Step 以弹出预算推进；路径由父指针链回溯。
-    /// 确定性：堆同 (f, h) 按下标升序。
+    /// 确定性：堆同 f 按下标升序。
+    ///
+    /// <b>状态重置走世代号，不整体清零</b>：g / 父指针是「按整张体素表」大小的数组，
+    /// 每次搜索前清一遍的代价与网格体积成正比，而一次请求实际触碰的格往往只有一小片。
+    /// 给两张表配一份等长的世代标记后，<see cref="Reset"/> 只翻一个计数：
+    /// 标记不等于当前世代即「未访问」，读写都按这个口径解释。代价由此变成
+    /// 「按触碰过的节点付费」。
     /// </summary>
     public static unsafe class NavAStar
     {
@@ -28,11 +34,25 @@ namespace Ember.Navigation
             /// <summary>代价乘数（byte，85 = 1.0x）。</summary>
             public byte* Costs;
 
-            /// <summary>g 分数（∞ = 未达）。</summary>
+            /// <summary>g 分数（仅当同下标的世代标记等于当前世代时有效）。</summary>
             public float* G;
 
-            /// <summary>父体素下标（-1 = 无父）。</summary>
+            /// <summary>父体素下标（-1 = 无父；同样只对本次世代有效）。</summary>
             public int* Parent;
+
+            /// <summary>
+            /// 访问世代标记（与体素数等长）。null 时退回「Reset 整体清零」的老路径，
+            /// 供不提供标记表的调用方使用。
+            /// </summary>
+            public int* VisitedStamps;
+
+            /// <summary>
+            /// 当前世代号存放处（单个 int，由工作区持有并跨帧递增）。
+            /// 放在指针后面而不是塞进本结构：Context 每个 tick 重建一次，
+            /// 世代号若跟着重建就从头开始，会与标记表里的旧值撞号、把旧结果认成本次访问。
+            /// 有 <see cref="VisitedStamps"/> 时本字段必须非 null。
+            /// </summary>
+            public int* Epoch;
 
             /// <summary>体素 → 簇节点 id（簇内约束用； unrestricted 时可为 null）。</summary>
             public int* VoxelNodes;
@@ -42,6 +62,12 @@ namespace Ember.Navigation
 
             /// <summary>堆（体素）。</summary>
             public int* HeapVoxels;
+
+            /// <summary>
+            /// 堆内位置表（与体素数等长，供 decrease-key 用；null 时退化为惰性删除）。
+            /// 容量只按体素数预留就够：每个体素在堆里至多一份。
+            /// </summary>
+            public int* HeapPositions;
 
             /// <summary>堆容量。</summary>
             public int HeapCapacity;
@@ -61,15 +87,38 @@ namespace Ember.Navigation
 
         private const float Infinity = float.MaxValue;
 
-        /// <summary>重置（g 全 ∞，父 -1，堆清空）。</summary>
+        /// <summary>
+        /// 开始新一次搜索：堆清空 + 世代推进（g 视为全 ∞、父指针视为 -1）。
+        /// 没有世代标记表时退回整体清零。
+        /// </summary>
         public static void Reset(ref Context ctx, long voxelCount)
         {
-            for (long i = 0; i < voxelCount; i++)
-            {
-                ctx.G[i] = Infinity;
-                ctx.Parent[i] = -1;
-            }
             ctx.HeapCount = 0;
+
+            if (ctx.VisitedStamps == null || ctx.Epoch == null)
+            {
+                // 世代号缺失时不能拿标记表当唯一真相（没有号可比），于是摘掉标记表，
+                // 让后续读写走整体清零的老语义 —— 两张表已经清过了，不会被当成「已访问」。
+                ctx.VisitedStamps = null;
+                for (long i = 0; i < voxelCount; i++)
+                {
+                    ctx.G[i] = Infinity;
+                    ctx.Parent[i] = -1;
+                }
+                return;
+            }
+
+            // 回绕时清一次标记表：只有在 int.MaxValue 次搜索之后才会发生，
+            // 平摊到每次请求可忽略；不清则新世代的号会与残留标记重合。
+            if (*ctx.Epoch >= int.MaxValue)
+            {
+                for (long i = 0; i < voxelCount; i++) ctx.VisitedStamps[i] = 0;
+                *ctx.Epoch = 1;
+            }
+            else
+            {
+                (*ctx.Epoch)++;
+            }
         }
 
         /// <summary>起点的可走性校验 + 入堆。不可走返回 false。</summary>
@@ -81,9 +130,10 @@ namespace Ember.Navigation
             if (!IsWalkable(ref ctx, index)) return false;
 
             ctx.G[index] = 0f;
+            MarkVisited(ref ctx, index);
             float f = Heuristic(ref ctx, start);
-            return NavFlowFieldHeap.Push(ctx.HeapF, ctx.HeapVoxels, ctx.HeapCapacity,
-                ref ctx.HeapCount, f, index);
+            return NavIndexedHeap.PushOrDecrease(ctx.HeapF, ctx.HeapVoxels, ctx.HeapPositions,
+                ctx.HeapCapacity, ref ctx.HeapCount, f, index);
         }
 
         /// <summary>推进至多 <paramref name="popBudget"/> 次弹出；找到目标返回 true。</summary>
@@ -95,8 +145,8 @@ namespace Ember.Navigation
 
             while (ctx.HeapCount > 0 && pops < popBudget)
             {
-                if (!NavFlowFieldHeap.Pop(ctx.HeapF, ctx.HeapVoxels, ref ctx.HeapCount,
-                        out _, out int index))
+                if (!NavIndexedHeap.Pop(ctx.HeapF, ctx.HeapVoxels, ctx.HeapPositions,
+                        ref ctx.HeapCount, out _, out int index))
                     return false;
                 pops++;
 
@@ -173,13 +223,16 @@ namespace Ember.Navigation
                 float step = math.length((float3)(n - voxel)) * voxelSize;
                 float candidate = g + step * (ctx.Costs[ni] / 85f);
 
-                if (candidate < ctx.G[ni])
+                if (candidate < GOf(ref ctx, ni))
                 {
                     ctx.G[ni] = candidate;
                     ctx.Parent[ni] = index;
+                    MarkVisited(ref ctx, ni);
                     float f = candidate + Heuristic(ref ctx, n);
-                    NavFlowFieldHeap.Push(ctx.HeapF, ctx.HeapVoxels, ctx.HeapCapacity,
-                        ref ctx.HeapCount, f, ni);
+                    // 返回 false 只在堆满时发生（配置不当）；此处与惰性删除年代一致，
+                    // 让搜索自行收敛到别的路径，而不是整条请求失败。
+                    NavIndexedHeap.PushOrDecrease(ctx.HeapF, ctx.HeapVoxels, ctx.HeapPositions,
+                        ctx.HeapCapacity, ref ctx.HeapCount, f, ni);
                 }
             }
         }
@@ -213,5 +266,18 @@ namespace Ember.Navigation
             if ((ctx.Occupancy[index >> 3] & (byte)(1u << (index & 7))) != 0) return false;
             return ctx.DistanceLevels[index] >= ctx.RequiredLevel;
         }
+
+        /// <summary>本次世代是否访问过该体素（无标记表时恒为 true：g 已被整体清零）。</summary>
+        private static bool IsVisited(ref Context ctx, int index)
+            => ctx.VisitedStamps == null || ctx.VisitedStamps[index] == *ctx.Epoch;
+
+        private static void MarkVisited(ref Context ctx, int index)
+        {
+            if (ctx.VisitedStamps != null) ctx.VisitedStamps[index] = *ctx.Epoch;
+        }
+
+        /// <summary>g 值；未访问即 ∞（不再靠数组里残留的旧值表达「未达」）。</summary>
+        private static float GOf(ref Context ctx, int index)
+            => IsVisited(ref ctx, index) ? ctx.G[index] : Infinity;
     }
 }

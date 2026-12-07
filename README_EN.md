@@ -11,10 +11,10 @@ Navigation for the Ember ECS framework: navmesh baking, hierarchical pathfinding
 Add the dependency to your `manifest.json`:
 
 ```json
-"com.ember.navigation": "https://github.com/NormanYUE/Ember-Navigation.git"
+"com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-Depends on `com.ember.ecs` 1.11.0, `com.ember.core` 2.1.0 and `com.ember.collision` 0.3.0.
+Depends on `com.ember.ecs` 1.16.0, `com.ember.core` 2.1.9 and `com.ember.collision` 1.0.18.
 
 > **Unity 2022 cannot pull this on Apple Silicon with CLT 27.0**: the UPM helper process is x86_64 while
 > the new CLT ships an arm64-only `libxcrun`. Install a forwarding shim or move to Unity 6.
@@ -136,4 +136,5 @@ if (world.TryGetNavWorld(out var nav) && nav.IsReady)
 ## Notes
 
 - Versions use plain `a.b.c`.
-- This repository holds build artifacts and documentation only; the source lives in a private repository.
+- The repository root is the package root (`package.json`, `Runtime/`, `Editor/`, `tests/`), shipped as
+  source; `dotnet~/`, `docs~/` and `Libs~/` are development-only folders that Unity skips by the `~` convention.
