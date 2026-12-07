@@ -6,3 +6,6 @@ obj/
 .DS_Store
 .serena/
 .superpowers/
+
+# 全局 gitignore 的 `*~` 会命中 `docs~/` 这个目录名，导致 docs~ 下的新文件被静默忽略
+!docs~/
