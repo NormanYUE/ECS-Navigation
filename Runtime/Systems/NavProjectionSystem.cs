@@ -35,6 +35,12 @@ namespace Ember.Navigation
         /// <summary>上一次 tick 的统计快照（诊断用；稳态下每 tick 覆盖）。</summary>
         public static ProjectionTickStats LastTick { get; private set; }
 
+        /// <summary>峰值耗时（毫秒），由 <see cref="ResetPeak"/> 清零。</summary>
+        private static double s_PeakMilliseconds;
+
+        /// <summary>清零峰值，用于「一轮测量从进播放开始」这种口径。</summary>
+        public static void ResetPeak() => s_PeakMilliseconds = 0.0;
+
         /// <summary>搜索的最大体素环数（4 × 体素边长；0.5 体素时即 2 米）。</summary>
         public const int MaxSearchRings = 4;
 
@@ -66,9 +72,11 @@ namespace Ember.Navigation
             int projected = 0;
             Tick(ctx, ref scanned, ref penetrating, ref projected);
 
+            double milliseconds = (Stopwatch.GetTimestamp() - start) * MillisecondsPerTick;
+            if (milliseconds > s_PeakMilliseconds) s_PeakMilliseconds = milliseconds;
+
             LastTick = new ProjectionTickStats(
-                (Stopwatch.GetTimestamp() - start) * MillisecondsPerTick,
-                scanned, penetrating, projected);
+                milliseconds, s_PeakMilliseconds, scanned, penetrating, projected);
         }
 
         private unsafe void Tick(SystemContext ctx, ref int scanned, ref int penetrating, ref int projected)

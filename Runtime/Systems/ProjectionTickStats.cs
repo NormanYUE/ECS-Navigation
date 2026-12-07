@@ -12,6 +12,10 @@ namespace Ember.Navigation
         /// <summary>本 tick 的墙钟耗时（毫秒）。含扫描 + 越界搜索 + 写回。</summary>
         public readonly double Milliseconds;
 
+        /// <summary>自上次 <see cref="NavProjectionSystem.ResetPeak"/> 以来的峰值耗时（毫秒）。
+        /// 稳态均值会把出生/拥堵尖尖抹平，验收要看这个。</summary>
+        public readonly double PeakMilliseconds;
+
         /// <summary>本 tick 扫描过的代理数。</summary>
         public readonly int ScannedAgents;
 
@@ -22,9 +26,11 @@ namespace Ember.Navigation
         public readonly int ProjectedAgents;
 
         /// <summary>构造一份统计快照。</summary>
-        public ProjectionTickStats(double milliseconds, int scannedAgents, int penetratingAgents, int projectedAgents)
+        public ProjectionTickStats(
+            double milliseconds, double peakMilliseconds, int scannedAgents, int penetratingAgents, int projectedAgents)
         {
             Milliseconds = milliseconds;
+            PeakMilliseconds = peakMilliseconds;
             ScannedAgents = scannedAgents;
             PenetratingAgents = penetratingAgents;
             ProjectedAgents = projectedAgents;
