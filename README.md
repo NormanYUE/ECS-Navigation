@@ -129,6 +129,10 @@ if (world.TryGetNavWorld(out var nav) && nav.IsReady)
   多 World 并行时会互相覆盖；并行化前需要搬进 `Context`。
 - 编辑器工具（烘焙窗口、标注体编辑、网格可视化）以 `Editor/Ember.Navigation.Editor.dll` 随包提供，
   无需手动拷贝源码。
+- **blob 格式 v4 起簇段是紧凑编码**：簇数 ≤ 65535 时门户 / 边的簇下标按 16 位落盘
+  （门户 12 → 10 B、边 20 → 16 B），加载时展开回原生 `NavPortal` / `NavClusterEdge`，
+  运行期结构与 API 不娈。读 v3 旧文件仍支持（按 32 位旧布局展开）；想拿到紧凑段的好处需重新烘焙。
+  体素下标不降位（可能超过 65535）。
 
 ## 说明
 

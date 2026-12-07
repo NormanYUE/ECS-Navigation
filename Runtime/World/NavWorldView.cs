@@ -55,6 +55,9 @@ namespace Ember.Navigation
         /// <summary>
         /// 从 blob 加载（或热替换）全部段。必须在调度任何 Job 之前调用
         /// （Resize 会搬移地址）。blob 需先通过 <see cref="NavBlobReader.Validate"/>。
+        ///
+        /// 簇段（门户 / 边 / 边门户）在磁盘上是 v4 紧凑编码，加载时展开成原生结构填进 buffer；
+        /// 运行期结构与消费方（<see cref="NavHpaPathfinder"/> 等）无感。
         /// </summary>
         public unsafe void LoadBlob(byte* blob)
         {
@@ -64,7 +67,7 @@ namespace Ember.Navigation
             long voxelCount = (long)header.Dimensions.x * header.Dimensions.y * header.Dimensions.z;
             long occupancyBytes = (voxelCount + 7) / 8;
             int distanceElement = header.DistanceBits == 16 ? 2 : 1;
-            long edgePortalCount = header.SegmentLengths[(int)NavBlobSegment.EdgePortals] / sizeof(NavPortal);
+            int edgePortalCount = NavBlobReader.EdgePortalCount(in header);
 
             state.Occupancy = LoadSegment<byte>(state.Occupancy, ref state.SpareOccupancy,
                 blob, NavBlobSegment.Occupancy, occupancyBytes);
@@ -76,11 +79,12 @@ namespace Ember.Navigation
                 blob, NavBlobSegment.Cost, voxelCount);
             state.ClusterNodes = LoadSegment<NavClusterNode>(state.ClusterNodes, ref state.SpareClusterNodes,
                 blob, NavBlobSegment.ClusterNodes, header.ClusterNodeCount);
-            state.ClusterPortals = LoadSegment<NavPortal>(state.ClusterPortals, ref state.SpareClusterPortals,
+            // 簇段是紧凑编码的：不能 MemCpy，必须逐元素展开（32 位路径内部就是 MemCpy）。
+            state.ClusterPortals = LoadPortals(state.ClusterPortals, ref state.SpareClusterPortals,
                 blob, NavBlobSegment.ClusterPortals, header.PortalCount);
-            state.ClusterEdges = LoadSegment<NavClusterEdge>(state.ClusterEdges, ref state.SpareClusterEdges,
-                blob, NavBlobSegment.ClusterEdges, header.ClusterEdgeCount);
-            state.EdgePortals = LoadSegment<NavPortal>(state.EdgePortals, ref state.SpareEdgePortals,
+            state.ClusterEdges = LoadEdges(state.ClusterEdges, ref state.SpareClusterEdges,
+                blob, header.ClusterEdgeCount);
+            state.EdgePortals = LoadPortals(state.EdgePortals, ref state.SpareEdgePortals,
                 blob, NavBlobSegment.EdgePortals, edgePortalCount);
             state.Links = LoadSegment<NavOffMeshLink>(state.Links, ref state.SpareLinks,
                 blob, NavBlobSegment.Links, header.LinkCount);
@@ -120,34 +124,91 @@ namespace Ember.Navigation
             long elementCount)
             where T : unmanaged
         {
+            BufferHandle target = AcquireSegment<T>(current, ref spare, elementCount, out T* destination);
+            if (destination != null)
+            {
+                byte* source = NavBlobReader.Segment(blob, segment);
+                UnsafeUtility.MemCpy(destination, source, elementCount * sizeof(T));
+            }
+
+            return target;
+        }
+
+        /// <summary>门户段加载：紧凑编码 → 展开成原生 <see cref="NavPortal"/>。</summary>
+        private unsafe BufferHandle LoadPortals(
+            BufferHandle current,
+            ref BufferHandle spare,
+            byte* blob,
+            NavBlobSegment segment,
+            int elementCount)
+        {
+            BufferHandle target = AcquireSegment<NavPortal>(current, ref spare, elementCount,
+                out NavPortal* destination);
+            if (destination != null)
+            {
+                NavBlobCodec.ReadPortals(NavBlobReader.Segment(blob, segment), destination,
+                    elementCount, NavBlobReader.ResolveClusterIndexBits(NavBlobReader.ReadHeader(blob)));
+            }
+
+            return target;
+        }
+
+        /// <summary>边段加载：紧凑编码 → 展开成原生 <see cref="NavClusterEdge"/>。</summary>
+        private unsafe BufferHandle LoadEdges(
+            BufferHandle current,
+            ref BufferHandle spare,
+            byte* blob,
+            int elementCount)
+        {
+            BufferHandle target = AcquireSegment<NavClusterEdge>(current, ref spare, elementCount,
+                out NavClusterEdge* destination);
+            if (destination != null)
+            {
+                NavBlobCodec.ReadEdges(
+                    NavBlobReader.Segment(blob, NavBlobSegment.ClusterEdges), destination,
+                    elementCount, NavBlobReader.ResolveClusterIndexBits(NavBlobReader.ReadHeader(blob)));
+            }
+
+            return target;
+        }
+
+        /// <summary>
+        /// 备槽复用（热替换零分配）：容量够就写备用槽，否则销毁备用槽并新建；
+        /// 写完后旧当前句柄降级为备用槽。
+        /// </summary>
+        private unsafe BufferHandle AcquireSegment<T>(
+            BufferHandle current,
+            ref BufferHandle spare,
+            long elementCount,
+            out T* destination)
+            where T : unmanaged
+        {
             BufferHandle target;
             if (elementCount <= 0)
             {
                 // 空段：不分配；旧备用销毁，旧当前降级为备用。
                 if (!spare.IsNull) m_World.DestroyBuffer<T>(spare);
+                destination = null;
                 target = BufferHandle.Null;
+                spare = current;
+                return target;
+            }
+
+            bool reuseSpare = !spare.IsNull && m_World.GetBufferLength<T>(spare) >= elementCount;
+            if (reuseSpare)
+            {
+                target = spare;
             }
             else
             {
-                bool reuseSpare = !spare.IsNull && m_World.GetBufferLength<T>(spare) >= elementCount;
-                if (reuseSpare)
+                if (!spare.IsNull)
                 {
-                    target = spare;
+                    m_World.DestroyBuffer<T>(spare);
                 }
-                else
-                {
-                    if (!spare.IsNull)
-                    {
-                        m_World.DestroyBuffer<T>(spare);
-                    }
-                    target = m_World.CreateSizedBuffer<T>((int)elementCount);
-                }
-
-                var span = m_World.GetBuffer<T>(target);
-                byte* source = NavBlobReader.Segment(blob, segment);
-                UnsafeUtility.MemCpy(span.UnsafePtr, source, elementCount * sizeof(T));
+                target = m_World.CreateSizedBuffer<T>((int)elementCount);
             }
 
+            destination = (T*)m_World.GetBuffer<T>(target).UnsafePtr;
             spare = current;
             return target;
         }

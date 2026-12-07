@@ -46,6 +46,7 @@ namespace Ember.Navigation.Tests
             public TestMemory ClusterHeapF, ClusterHeapV, ClusterHeapPos, ClusterPath;
             public TestMemory AG, AParent, AStamps, AEpoch, AHeapF, AHeapV, AHeapPos;
             public TestMemory Waypoints, Segment;
+            public TestMemory ClusterEdges, EdgePortals;
             public NavBlobHeader Header;
 
             public void Dispose()
@@ -57,6 +58,7 @@ namespace Ember.Navigation.Tests
                 AG?.Dispose(); AParent?.Dispose(); AStamps?.Dispose(); AEpoch?.Dispose();
                 AHeapF?.Dispose(); AHeapV?.Dispose(); AHeapPos?.Dispose();
                 Waypoints?.Dispose(); Segment?.Dispose();
+                ClusterEdges?.Dispose(); EdgePortals?.Dispose();
             }
         }
 
@@ -101,12 +103,23 @@ namespace Ember.Navigation.Tests
                 var vnSrc = (int*)NavBlobReader.Segment(blob.As<byte>(), NavBlobSegment.VoxelNodes);
                 for (long i = 0; i < voxelCount; i++) voxelNodes.As<int>()[i] = vnSrc[i];
 
+                // 簇段在 blob 里是 v4 紧凑编码（簇下标 16/32 位），寻路器只吃原生结构：
+                // 先展开到测试自己的 buffer，再交给 Context。
+                var clusterEdges = TestMemory.Alloc((long)header.ClusterEdgeCount * sizeof(NavClusterEdge) + 8);
+                NavBlobReader.ReadClusterEdges(blob.As<byte>(), clusterEdges.As<NavClusterEdge>(),
+                    header.ClusterEdgeCount);
+                int edgePortalCount = NavBlobReader.EdgePortalCount(in header);
+                var expandedEdgePortals = TestMemory.Alloc((long)edgePortalCount * sizeof(NavPortal) + 8);
+                NavBlobReader.ReadEdgePortals(blob.As<byte>(), expandedEdgePortals.As<NavPortal>(), edgePortalCount);
+
                 var fixture = new Fixture
                 {
                     Grid = grid,
                     Blob = blob,
                     Header = header,
                     VoxelNodes = voxelNodes,
+                    ClusterEdges = clusterEdges,
+                    EdgePortals = expandedEdgePortals,
                     ClusterG = TestMemory.Alloc(nodeCount * sizeof(float)),
                     ClusterParent = TestMemory.Alloc(nodeCount * sizeof(int)),
                     ClusterStamps = TestMemory.Alloc(nodeCount * sizeof(int)),
@@ -161,9 +174,9 @@ namespace Ember.Navigation.Tests
                 RequiredLevel = 0,
                 Nodes = (NavClusterNode*)NavBlobReader.Segment(blob, NavBlobSegment.ClusterNodes),
                 NodeCount = nodeCount,
-                Edges = (NavClusterEdge*)NavBlobReader.Segment(blob, NavBlobSegment.ClusterEdges),
+                Edges = f.ClusterEdges.As<NavClusterEdge>(),
                 EdgeCount = f.Header.ClusterEdgeCount,
-                EdgePortals = (NavPortal*)NavBlobReader.Segment(blob, NavBlobSegment.EdgePortals),
+                EdgePortals = f.EdgePortals.As<NavPortal>(),
                 VoxelNodes = f.VoxelNodes.As<int>(),
                 ClusterG = f.ClusterG.As<float>(),
                 ClusterParent = f.ClusterParent.As<int>(),

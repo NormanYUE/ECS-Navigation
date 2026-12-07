@@ -49,10 +49,19 @@ namespace Ember.Navigation
             public long Total;
         }
 
+        /// <summary>
+        /// 簇段里簇下标（<c>OtherCluster</c> / <c>ClusterA</c> / <c>ClusterB</c>）的存储位宽。
+        ///
+        /// 簇节点数决定上界：≤ 65535 时下标完全落在一个 ushort 里，可按 16 位落盘；
+        /// 再多就整段回退 32 位（消费方按 header 里的位宽展开，两侧无需同步改代码）。
+        /// </summary>
+        public static int ClusterIndexBits(int clusterNodeCount) =>
+            clusterNodeCount <= ushort.MaxValue ? 16 : 32;
+
         /// <summary>按体素数与簇图计数计算段尺寸。</summary>
         /// <param name="voxelCount">体素数。</param>
         /// <param name="distanceBits">量化位宽（8 或 16）。</param>
-        /// <param name="clusterNodeCount">簇节点数。</param>
+        /// <param name="clusterNodeCount">簇节点数（同时决定簇下标是 16 还是 32 位）。</param>
         /// <param name="portalCount">有向门户数。</param>
         /// <param name="clusterEdgeCount">无向边数。</param>
         /// <param name="linkCount">off-mesh link 数。</param>
@@ -65,6 +74,8 @@ namespace Ember.Navigation
             int linkCount)
         {
             int distanceElement = distanceBits == 16 ? 2 : 1;
+            int clusterBits = ClusterIndexBits(clusterNodeCount);
+            int portalStride = NavBlobCodec.PortalStride(clusterBits);
             var sizes = new SegmentSizes
             {
                 Meta = sizeof(NavBlobHeader),
@@ -72,10 +83,11 @@ namespace Ember.Navigation
                 Distance = voxelCount * distanceElement,
                 Region = voxelCount * sizeof(int),
                 Cost = voxelCount,
+                // 节点表不缩：TileIndex / RegionId / PortalStart / PortalCount 都可能超过 65535。
                 ClusterNodes = (long)clusterNodeCount * sizeof(NavClusterNode),
-                ClusterPortals = (long)portalCount * sizeof(NavPortal),
-                ClusterEdges = (long)clusterEdgeCount * sizeof(NavClusterEdge),
-                EdgePortals = (long)portalCount / 2 * sizeof(NavPortal),
+                ClusterPortals = (long)portalCount * portalStride,
+                ClusterEdges = (long)clusterEdgeCount * NavBlobCodec.EdgeStride(clusterBits),
+                EdgePortals = (long)portalCount / 2 * portalStride,
                 Links = (long)linkCount * sizeof(NavOffMeshLink),
                 VoxelNodes = voxelCount * sizeof(int),
             };
@@ -144,6 +156,7 @@ namespace Ember.Navigation
             long voxelCount = grid.VoxelCount;
             SegmentSizes sizes = ComputeSizes(voxelCount, input.DistanceBits,
                 nodeCount, portalCount, edgeCount, linkCount);
+            int clusterBits = ClusterIndexBits(nodeCount);
 
             var header = new NavBlobHeader
             {
@@ -163,6 +176,8 @@ namespace Ember.Navigation
                 PortalCount = portalCount,
                 ClusterEdgeCount = edgeCount,
                 LinkCount = linkCount,
+                // 簇段位宽写进头部： 读方展开时不需要重复推断，也不会因未来常量变动而歧义。
+                ClusterIndexBits = clusterBits,
             };
 
             long* offsets = stackalloc long[(int)NavBlobSegment.Count];
@@ -220,11 +235,14 @@ namespace Ember.Navigation
                 costDst[i] = (byte)math.round(clamped * 85f);
             }
 
+            // 簇段：v4 紧凑编码（簇下标 16/32 位，体素下标恒 32 位），加载时展开回原生结构。
             WriteSegment(p + offsets[(int)NavBlobSegment.ClusterNodes], nodes, nodeCount * sizeof(NavClusterNode));
-            WriteSegment(p + offsets[(int)NavBlobSegment.ClusterPortals], portals, portalCount * sizeof(NavPortal));
-            WriteSegment(p + offsets[(int)NavBlobSegment.ClusterEdges], edges, edgeCount * sizeof(NavClusterEdge));
-            WriteSegment(p + offsets[(int)NavBlobSegment.EdgePortals], edgePortals,
-                sizes.EdgePortals);
+            NavBlobCodec.WritePortals(p + offsets[(int)NavBlobSegment.ClusterPortals],
+                portals, portalCount, clusterBits);
+            NavBlobCodec.WriteEdges(p + offsets[(int)NavBlobSegment.ClusterEdges],
+                edges, edgeCount, clusterBits);
+            NavBlobCodec.WritePortals(p + offsets[(int)NavBlobSegment.EdgePortals],
+                edgePortals, portalCount / 2, clusterBits);
             WriteSegment(p + offsets[(int)NavBlobSegment.Links], links, linkCount * sizeof(NavOffMeshLink));
 
             WriteSegment(p + offsets[(int)NavBlobSegment.VoxelNodes], voxelNodes, sizes.VoxelNodes);
