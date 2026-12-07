@@ -84,11 +84,19 @@ namespace Ember.Navigation
             public int* VoxelNodes;
 
             // ---- 簇级搜索工作区 ----
-            /// <summary>簇级 g 分数。</summary>
+            /// <summary>簇级 g 分数（仅当同下标的世代标记等于当前世代时有效）。</summary>
             public float* ClusterG;
 
-            /// <summary>簇级父节点。</summary>
+            /// <summary>簇级父节点（同样只对本次世代有效）。</summary>
             public int* ClusterParent;
+
+            /// <summary>
+            /// 簇级访问世代标记（与节点数等长）。null 时退回「每次搜索整体清零」的老路径。
+            /// </summary>
+            public int* ClusterVisitedStamps;
+
+            /// <summary>簇级世代号存放处（单个 int，由工作区持有并跨帧递增）。</summary>
+            public int* ClusterEpoch;
 
             /// <summary>簇级堆（f 值）。</summary>
             public float* ClusterHeapF;
@@ -96,10 +104,12 @@ namespace Ember.Navigation
             /// <summary>簇级堆（节点）。</summary>
             public int* ClusterHeapV;
 
+            /// <summary>簇级堆内位置表（与节点数等长，供 decrease-key 用；null 时退化为惰性删除）。</summary>
+            public int* ClusterHeapPositions;
+
             /// <summary>
-            /// 簇级堆容量。无 decrease-key 的惰性删除堆会重复入堆，
-            /// 容量需 ≥ 8 × 节点数（经验上界；溢出时 Push 返回 false，搜索优雅失败）。
-            /// P9 引入索引堆后收紧为节点数。
+            /// 簇级堆容量。有位置表时每节点至多一份，容量 = 节点数即可；
+            /// 无位置表时退化为惰性删除，需 ≥ 8 × 节点数（溢出时 Push 返回 false，搜索优雅失败）。
             /// </summary>
             public int ClusterHeapCapacity;
 
@@ -319,21 +329,18 @@ namespace Ember.Navigation
 
         private static int SearchClusters(ref Context ctx, int startNode, int goalNode)
         {
-            for (int i = 0; i < ctx.NodeCount; i++)
-            {
-                ctx.ClusterG[i] = float.MaxValue;
-                ctx.ClusterParent[i] = -1;
-            }
+            BeginClusterSearch(ref ctx);
             int heapCount = 0;
 
             ctx.ClusterG[startNode] = 0f;
-            if (!NavFlowFieldHeap.Push(ctx.ClusterHeapF, ctx.ClusterHeapV, ctx.ClusterHeapCapacity,
-                    ref heapCount, 0f, startNode))
+            MarkClusterVisited(ref ctx, startNode);
+            if (!NavIndexedHeap.PushOrDecrease(ctx.ClusterHeapF, ctx.ClusterHeapV,
+                    ctx.ClusterHeapPositions, ctx.ClusterHeapCapacity, ref heapCount, 0f, startNode))
                 return -1;
 
             while (heapCount > 0)
             {
-                if (!NavFlowFieldHeap.Pop(ctx.ClusterHeapF, ctx.ClusterHeapV,
+                if (!NavIndexedHeap.Pop(ctx.ClusterHeapF, ctx.ClusterHeapV, ctx.ClusterHeapPositions,
                         ref heapCount, out float cost, out int node))
                     return -1;
                 if (node == goalNode) break;
@@ -349,18 +356,22 @@ namespace Ember.Navigation
 
                     float step = EdgeStepCost(ref ctx, edge);
                     float candidate = cost + step;
-                    if (candidate < ctx.ClusterG[other])
+                    if (candidate < ClusterGOf(ref ctx, other))
                     {
                         ctx.ClusterG[other] = candidate;
                         ctx.ClusterParent[other] = node;
-                        if (!NavFlowFieldHeap.Push(ctx.ClusterHeapF, ctx.ClusterHeapV,
-                                ctx.ClusterHeapCapacity, ref heapCount, candidate, other))
+                        MarkClusterVisited(ref ctx, other);
+                        if (!NavIndexedHeap.PushOrDecrease(ctx.ClusterHeapF, ctx.ClusterHeapV,
+                                ctx.ClusterHeapPositions, ctx.ClusterHeapCapacity, ref heapCount,
+                                candidate, other))
                             return -1;
                     }
                 }
             }
 
-            if (ctx.ClusterParent[goalNode] == -1 && startNode != goalNode) return -1;
+            // 目标没被本次搜索触达（父指针仍是「无父」）：没有簇序列。
+            // 残留的父指针靠世代判定被当作 -1，所以这里读到的就是本次搜索的结论。
+            if (startNode != goalNode && ClusterParentOf(ref ctx, goalNode) == -1) return -1;
 
             // 回溯簇序列。
             int count = 0;
@@ -370,7 +381,7 @@ namespace Ember.Navigation
                 if (count >= ctx.ClusterPathCapacity) return -1;
                 ctx.ClusterPath[count++] = current;
                 if (current == startNode) break;
-                current = ctx.ClusterParent[current];
+                current = ClusterParentOf(ref ctx, current);
             }
             if (count == 0 || ctx.ClusterPath[count - 1] != startNode) return -1;
 
@@ -381,6 +392,51 @@ namespace Ember.Navigation
             }
             return count;
         }
+
+        /// <summary>
+        /// 开始新一次簇级搜索：世代推进（或没有标记表时整体清零）。
+        /// 与 <see cref="NavAStar.Reset"/> 同一套理由：g / 父指针按节点数清零的代价
+        /// 应该只在真正触碰到的节点上支付。
+        /// </summary>
+        private static void BeginClusterSearch(ref Context ctx)
+        {
+            if (ctx.ClusterVisitedStamps == null || ctx.ClusterEpoch == null)
+            {
+                ctx.ClusterVisitedStamps = null;
+                for (int i = 0; i < ctx.NodeCount; i++)
+                {
+                    ctx.ClusterG[i] = float.MaxValue;
+                    ctx.ClusterParent[i] = -1;
+                }
+                return;
+            }
+
+            if (*ctx.ClusterEpoch >= int.MaxValue)
+            {
+                for (int i = 0; i < ctx.NodeCount; i++) ctx.ClusterVisitedStamps[i] = 0;
+                *ctx.ClusterEpoch = 1;
+            }
+            else
+            {
+                (*ctx.ClusterEpoch)++;
+            }
+        }
+
+        private static bool IsClusterVisited(ref Context ctx, int node)
+            => ctx.ClusterVisitedStamps == null || ctx.ClusterVisitedStamps[node] == *ctx.ClusterEpoch;
+
+        private static void MarkClusterVisited(ref Context ctx, int node)
+        {
+            if (ctx.ClusterVisitedStamps != null) ctx.ClusterVisitedStamps[node] = *ctx.ClusterEpoch;
+        }
+
+        /// <summary>簇级 g；未访问即 ∞（不靠数组里的残留值表达「未达」）。</summary>
+        private static float ClusterGOf(ref Context ctx, int node)
+            => IsClusterVisited(ref ctx, node) ? ctx.ClusterG[node] : float.MaxValue;
+
+        /// <summary>簇级父节点；未访问即 -1（同上，残留值不可信）。</summary>
+        private static int ClusterParentOf(ref Context ctx, int node)
+            => IsClusterVisited(ref ctx, node) ? ctx.ClusterParent[node] : -1;
 
         private static float EdgeStepCost(ref Context ctx, in NavClusterEdge edge)
         {
