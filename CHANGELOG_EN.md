@@ -4,6 +4,46 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.6.0] — Projection: on by default, 4.2× faster
+
+### Added
+
+- **`NavProjectionGroup`**: a system group that contains only `NavProjectionSystem`, turning the
+  "must run after integration" ordering rule into something you register. Putting it in the avoidance
+  group would run it before integration, so the correction is pushed straight back out.
+- **`ProjectionTickStats` / `NavProjectionSystem.LastTick` / `ResetPeak()`**: projection cost is now
+  attributable — milliseconds, peak, scanned, penetrating and projected counts — instead of being
+  inferred from the on/off delta of the whole simulation.
+
+### Changed
+
+- **Projection is on by default.** The sample registers `NavProjectionGroup` and `enableProjection`
+  now defaults to `true`; both READMEs state that not registering it means "permanent wall clipping is
+  allowed", with the measured 10k-unit accumulation (4.2% → 30.9% → 38.3%).
+- Removed the stale sample rationale ("flow field uses radius × 1.5 while projection uses radius, so
+  the two tear a gap and projection stays off") — `Sample14FlowFieldSystem.ClearanceFactor` is 1 now,
+  so both use the same threshold.
+- Fixed `.gitignore`: the global `*~` rule also matches the `docs~/` directory name, so new files under
+  it were silently ignored.
+
+### Performance
+
+- **10k units: projection 8.93 ms → 2.14 ms (4.2×)**, peak 2.34 ms. Cause: every candidate check called
+  `NavWorldView.IsWalkable`, which performs two `World.GetBuffer` lookups; a penetrating agent's ring
+  search probes up to 1225 candidates, so 60–80 agents cost 9 ms. Now the occupancy/distance pointers
+  are fetched once per tick and candidates are checked with raw pointers, with `RequiredLevelFor`
+  computed once per agent. Ring order is unchanged, so output is bit-identical.
+- Penetration in the same scene: 0.6–0.8% → 0.19–0.46%; total simulation 14.7–14.9 → 8.2 ms.
+
+### Notes
+
+- Measurement method, reproduction steps and before/after data live in
+  `docs~/measurements/nav-projection-baseline.md`; behaviour is pinned by `NavProjectionRawTests`
+  (bit-set boundaries, 8/16-bit fields, ring order, false when everything is blocked).
+- Projection is still a serial per-agent pass — it reads managed-side World buffers (not job-safe).
+  No parallelisation this round: after removing the per-candidate lookups, 60–80 penetrating agents
+  are well below the 0.1 ms scale.
+
 ## [0.5.0] — P9: incremental pathfinding, compact cluster graph, parallel baking
 
 ### Added
