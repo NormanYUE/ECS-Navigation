@@ -45,6 +45,26 @@ manager.GetTicker(fixedIdx).Register<MotionSystemGroup>();        // integration
 ORCA's time-horizon prediction needs a stable step, so the avoidance chain runs on the fixed ticker.
 Integration uses `Ember.Core`'s `MotionSystemGroup`; skip it if your project already has its own.
 
+### Projection (anti-wall-clipping) — **on by default**
+
+Register the projection group after integration:
+
+```csharp
+manager.GetTicker(fixedIdx).Register<NavProjectionGroup>();   // must come after integration
+```
+
+**Why it is mandatory**: ORCA is a soft constraint — it solves for "least collision" velocity and does
+not guarantee the result stays inside the walkable area. An agent pushed into a wall **never gets out**
+(pathfinding fails outright when the start voxel is unwalkable, and the failure is not retried). Measured
+with 10k units: with projection off, the penetration rate grows monotonically — 4.2% (6.5 s) → 30.9%
+(21.6 s) → 38.3% (37.5 s).
+
+**Ordering matters**: projection reads post-integration positions. Folding it into
+`NavAvoidanceSystemGroup` would run it before integration, so the correction is immediately undone.
+
+**Cost**: ~2.1 ms at 10k units (2.4 ms peak), about a quarter of the ~8 ms simulation.
+Not registering it means "permanent wall clipping is allowed"; if you disable it, document that decision.
+
 ## Baking
 
 **Offline**: the editor window `Ember/Navigation/烘焙窗口`. Baking runs in Play mode — the colliders live

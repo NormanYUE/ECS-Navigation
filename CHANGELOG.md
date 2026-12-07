@@ -4,6 +4,38 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.6.0] — 投影：默认接入 + 4.2 倍提速
+
+### Added
+
+- **`NavProjectionGroup`**：只装 `NavProjectionSystem` 的系统组，把「必须在积分之后」这条顺序约束
+  固化成一个可注册的对象。并进避障组会在积分前跑 —— 纠正完又被积分推回去，等于没做。
+- **`ProjectionTickStats` / `NavProjectionSystem.LastTick` / `ResetPeak()`**：投影的耗时、峰值、
+  扫描数、越界数、纠正数现在可归因，不再靠「开/关投影的 sim 差值」反推。
+
+### Changed
+
+- **投影默认开启**。示例改为注册 `NavProjectionGroup`，`enableProjection` 默认 `true`；README 中英
+  都写明「不注册 = 允许永久穿墙」，附 10k 单位实测的累积曲线（4.2% → 30.9% → 38.3%）。
+- 删掉示例里「流场按半径 × 1.5、投影按半径，会撕出夹缝带所以默认关投影」的过期理由 ——
+  `Sample14FlowFieldSystem.ClearanceFactor` 已经是 1，两套判定同口径。
+- 修正 `.gitignore`：全局 `*~` 规则会命中 `docs~/` 这个目录名，导致该目录下的新文件被静默忽略。
+
+### Performance
+
+- **10k 单位：投影 8.93 ms → 2.14 ms（4.2×）**，峰值 2.34 ms。原因：候选可走判定每次都在调
+  `NavWorldView.IsWalkable`，而它每次要两次 `World.GetBuffer`；越界代理的环形搜索最多问 1225 个
+  候选体素，60–80 个越界代理就吃掉 9 ms。改成每 tick 只取一次 occupancy / distance 指针 + 裸指针
+  判定，`RequiredLevelFor` 每代理算一次。环形搜索顺序未变，输出逐位一致。
+- 同场景穿墙率 0.6–0.8% → 0.19–0.46%，仿真总计 14.7–14.9 → 8.2 ms。
+
+### Notes
+
+- 测量口径、复现步骤与优化前后数据固定在 `docs~/measurements/nav-projection-baseline.md`；
+  行为一致性由 `NavProjectionRawTests` 锁住（位集边界、8/16 位距离场、环形扫描顺序、全堵返回 false）。
+- 投影仍然是逐代理串行：需要读 World 托管侧缓冲（非 job-safe）。本轮没做并行 —— 先把逐候选的
+  查表成本去掉后，60–80 个越界代理已不到 0.1 ms 的量级。
+
 ## [0.5.0] — P9 优化：寻路增量、簇图压缩、烘焙并行
 
 ### Added
