@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Ember.Core;
 using Unity.Mathematics;
 
@@ -23,6 +24,12 @@ namespace Ember.Navigation
     /// </summary>
     public sealed class NavProjectionSystem : SystemBase
     {
+        /// <summary>把 Stopwatch 计时单位换算成毫秒。</summary>
+        private static readonly double MillisecondsPerTick = 1000.0 / Stopwatch.Frequency;
+
+        /// <summary>上一次 tick 的统计快照（诊断用；稳态下每 tick 覆盖）。</summary>
+        public static ProjectionTickStats LastTick { get; private set; }
+
         /// <summary>搜索的最大体素环数（4 × 体素边长；0.5 体素时即 2 米）。</summary>
         public const int MaxSearchRings = 4;
 
@@ -47,6 +54,20 @@ namespace Ember.Navigation
 
         protected override void OnTick(SystemContext ctx)
         {
+            long start = Stopwatch.GetTimestamp();
+
+            int scanned = 0;
+            int penetrating = 0;
+            int projected = 0;
+            Tick(ctx, ref scanned, ref penetrating, ref projected);
+
+            LastTick = new ProjectionTickStats(
+                (Stopwatch.GetTimestamp() - start) * MillisecondsPerTick,
+                scanned, penetrating, projected);
+        }
+
+        private void Tick(SystemContext ctx, ref int scanned, ref int penetrating, ref int projected)
+        {
             World world = ctx.World;
             if (!world.TryGetNavWorld(out NavWorldView view) || !view.IsReady) return;
 
@@ -62,6 +83,8 @@ namespace Ember.Navigation
 
                 for (int row = 0; row < chunk.Count; row++)
                 {
+                    scanned++;
+
                     float3 position = transforms.At(row).Position;
                     float radius = agents.At(row).Radius;
 
@@ -69,11 +92,14 @@ namespace Ember.Navigation
                     if (!grid.IsInside(voxel)) continue;
                     if (view.IsWalkable(voxel, radius)) continue;
 
+                    penetrating++;
+
                     if (!TryFindNearestWalkable(in view, grid, voxel, radius, out int3 target))
                         continue;
 
-                    float3 projected = grid.VoxelToWorld(target);
-                    transforms.At(row).Position = ProjectOntoGridAxes(position, projected, grid);
+                    float3 projectedPosition = grid.VoxelToWorld(target);
+                    transforms.At(row).Position = ProjectOntoGridAxes(position, projectedPosition, grid);
+                    projected++;
                 }
             }
         }
