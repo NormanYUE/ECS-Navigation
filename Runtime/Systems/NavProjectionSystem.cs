@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Ember.Core;
+using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
 using Unity.Mathematics;
 
 namespace Ember.Navigation
@@ -33,7 +35,9 @@ namespace Ember.Navigation
     /// <b>不注册 = 允许永久穿墙</b>：被挤进墙里的代理不会自己出来，起点不可走时寻路直接失败、
     /// 不重试。10k 单位实测：关闭后穿墙率随时间单调累积（4.2% → 30.9% → 38.3%）。
     ///
-    /// 串行实现：需要读 World 托管侧缓冲（非 job-safe），与 <see cref="NavDynamicObstacleSystem"/> 同理。
+    /// <b>并行实现</b>：主线程每 tick 只收列指针、分块描述并调度 <see cref="NavProjectionJob"/>
+    /// （Burst <c>IJobParallelFor</c>，每 chunk 一个任务），Complete 后串行归并逐块统计。
+    /// World 托管侧缓冲只由主线程取指针，Job 内不访问 World。
     ///
     /// <b>成本在哪里</b>：全量扫描只是每个代理一次体素查询，大头是穿透代理的纠正 —— 旧实现是
     /// 「环形搜索到第一个可走体素」（最多 4 环 = 81 个 2D 候选）。现在正道是沿外推方向走
@@ -61,6 +65,10 @@ namespace Ember.Navigation
 
         private EntityQuery m_Query;
 
+        // 投影分块描述与逐块统计复用区；仅块数增长时重新分配。
+        private NativeArray<NavProjectionChunk> m_Chunks;
+        private NativeArray<NavProjectionChunkResult> m_ChunkResults;
+
         // 查询在 OnCreate 构造，不用字段初始化器：系统由 SystemTicker.Register 立即构造，
         // 早于 ECSManager.Start()、早于 World 构造，而 ComponentMask.With<T>() 会当场读组件注册表。
         public override void OnCreate()
@@ -69,6 +77,26 @@ namespace Ember.Navigation
                 new ComponentMask().With<LocalTransform>().With<NavAgent>(),
                 ComponentMask.Empty,
                 new ComponentMask().With<Static>().With<Disabled>());
+        }
+
+        public override void OnDestroy()
+        {
+            if (m_Chunks.IsCreated) m_Chunks.Dispose();
+            if (m_ChunkResults.IsCreated) m_ChunkResults.Dispose();
+            base.OnDestroy();
+        }
+
+        private void EnsureChunkCapacity(int required)
+        {
+            if (m_Chunks.IsCreated && m_Chunks.Length >= required) return;
+
+            int previous = m_Chunks.IsCreated ? m_Chunks.Length : 0;
+            if (m_Chunks.IsCreated) m_Chunks.Dispose();
+            if (m_ChunkResults.IsCreated) m_ChunkResults.Dispose();
+
+            int capacity = previous > 0 ? math.max(required, previous * 2) : math.max(required, 16);
+            m_Chunks = new NativeArray<NavProjectionChunk>(capacity, Allocator.Persistent);
+            m_ChunkResults = new NativeArray<NavProjectionChunkResult>(capacity, Allocator.Persistent);
         }
 
         // 纠正会连带写速度（清法向）与世界矩阵（同 tick 渲染对齐），两者都是写访问。
@@ -126,6 +154,9 @@ namespace Ember.Navigation
             else
                 distance8 = (byte*)world.GetBuffer<byte>(state.Distance).UnsafePtr;
 
+            EnsureChunkCapacity(chunks.Count);
+
+            int chunkCount = 0;
             for (int c = 0; c < chunks.Count; c++)
             {
                 Chunk chunk = chunks[c];
@@ -139,68 +170,47 @@ namespace Ember.Navigation
                 Entity probe = chunk.GetEntity(0);
                 bool hasVelocity = world.HasComponent<LinearVelocity>(probe);
                 bool hasWorldMatrix = world.HasComponent<LocalToWorld>(probe);
-                ChunkColumn<LinearVelocity> velocities = default;
-                ChunkColumn<LocalToWorld> matrices = default;
-                if (hasVelocity) velocities = chunk.GetColumn<LinearVelocity>();
-                if (hasWorldMatrix) matrices = chunk.GetColumn<LocalToWorld>();
 
-                for (int row = 0; row < chunk.Count; row++)
+                long velocityPtr = 0;
+                long matrixPtr = 0;
+                if (hasVelocity) velocityPtr = (long)chunk.GetColumn<LinearVelocity>().UnsafePtr;
+                if (hasWorldMatrix) matrixPtr = (long)chunk.GetColumn<LocalToWorld>().UnsafePtr;
+
+                m_Chunks[chunkCount] = new NavProjectionChunk
                 {
-                    scanned++;
+                    TransformsPtr = (long)transforms.UnsafePtr,
+                    AgentsPtr = (long)agents.UnsafePtr,
+                    VelocitiesPtr = velocityPtr,
+                    MatricesPtr = matrixPtr,
+                    Count = chunk.Count,
+                };
+                chunkCount++;
+            }
 
-                    float3 position = transforms.At(row).Position;
-                    float radius = agents.At(row).Radius;
+            if (chunkCount <= 0) return;
 
-                    // 网格外的代理不纠正（与旧行为一致）：界外没有「同侧」可言，
-                    // 逐体素外推也无处可去。挡界外是速度约束（NavWallConstraintSystem）的活。
-                    int3 voxel = grid.WorldToVoxelOnGrid(position);
-                    if (!grid.IsInside(voxel)) continue;
+            var job = new NavProjectionJob
+            {
+                Chunks = m_Chunks,
+                Results = m_ChunkResults,
+                Grid = grid,
+                OccupancyPtr = (long)occupancy,
+                Distance8Ptr = (long)distance8,
+                Distance16Ptr = (long)distance16,
+                DistanceBits = state.DistanceBits,
+                MaxBakeRadius = state.MaxBakeRadius,
+            };
+            job.Schedule(chunkCount, 1, default).Complete();
 
-                    int required = NavWorldView.RequiredLevelFor(radius, state.DistanceBits, state.MaxBakeRadius);
-                    if (IsWalkableRaw(in grid, occupancy, distance8, distance16, voxel, required)) continue;
-
-                    penetrating++;
-
-                    // 同侧外推：只沿梯度方向逐体素走，撞上占据体素/边界就停 —— 不跨墙。
-                    float3 exit = NavWallMath.ExitDirection(
-                        in grid, occupancy, distance8, distance16, voxel, position, required);
-
-                    if (!NavWallMath.TryStepToWalkable(
-                            in grid, occupancy, distance8, distance16, voxel, exit, required,
-                            NavWallMath.MaxExitSteps, out int3 target, out bool blockedByObstacle))
-                    {
-                        unresolved++;
-                        if (blockedByObstacle) crossedWallPrevented++;
-                        continue;
-                    }
-
-                    float3 projectedPosition = ProjectOntoGridAxes(position, grid.VoxelToWorld(target), grid);
-
-                    // 复验：外推目标的可走性是按体素判的，写回的位置还要能落回同一体素
-                    // （第三个轴保留原值，理论上不会变，但不赌）。不通过就保持原位。
-                    int3 verify = grid.WorldToVoxelOnGrid(projectedPosition);
-                    if (!grid.IsInside(verify)
-                        || !IsWalkableRaw(in grid, occupancy, distance8, distance16, verify, required))
-                    {
-                        unresolved++;
-                        continue;
-                    }
-
-                    transforms.At(row).Position = projectedPosition;
-                    projected++;
-
-                    // 连带清速度法向（留切向），否则下一帧原样顶回去。
-                    // 方向量化到体素轴：45° 拐角的梯度只清掉 ~50% 法向分量。
-                    if (hasVelocity)
-                        velocities.At(row).Value = NavWallMath.RemoveNormal(
-                            velocities.At(row).Value,
-                            NavWallMath.QuantizeDirection(exit, in grid));
-
-                    // 同 tick 写世界矩阵：只写 LocalTransform 的话渲染会滞后一帧。
-                    // 只替换平移列，旋转/缩放的来源仍是积分系统写的那一份。
-                    if (hasWorldMatrix)
-                        matrices.At(row).Value.c3 = new float4(projectedPosition, 1f);
-                }
+            // 每 chunk 独占写入自己的结果槽；主线程串行归并，保持与旧扫描完全一致的统计口径。
+            for (int i = 0; i < chunkCount; i++)
+            {
+                NavProjectionChunkResult result = m_ChunkResults[i];
+                scanned += result.Scanned;
+                penetrating += result.Penetrating;
+                projected += result.Projected;
+                unresolved += result.Unresolved;
+                crossedWallPrevented += result.CrossedWallPrevented;
             }
         }
 
@@ -293,7 +303,7 @@ namespace Ember.Navigation
         /// 二维网格（z 或 y 只有一层）里，第三个轴是网格自己挑的常数平面 ——
         /// 把它写进代理位置等于把代理挪到那个平面上（见 0.2.13 修的 z 漂移）。
         /// </summary>
-        private static float3 ProjectOntoGridAxes(float3 position, float3 projected, in NavGrid grid)
+        internal static float3 ProjectOntoGridAxes(float3 position, float3 projected, in NavGrid grid)
         {
             int3 dims = grid.Dimensions;
             if (dims.z == 1) return new float3(projected.x, projected.y, position.z);
