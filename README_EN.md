@@ -49,6 +49,17 @@ Since 0.7.3, neighbor-grid construction runs as a single order-preserving Burst 
 runs in parallel after it, and projection detects and corrects agents in parallel per chunk. The ticker
 wiring above is unchanged — projection must still be registered after integration.
 
+Since 0.7.4, when the previous grid build is valid and the grid layout and agent count are unchanged,
+the neighbor grid verifies cell assignments row by row. If all assignments match, count rebuilding,
+prefix sums and scatter are skipped. If any cell changes, counts are adjusted by delta and prefix sums
+and scatter are rebuilt in order-preserving fashion. Any layout or agent-count change falls back to a
+full rebuild. During avoidance, stationary agents still take part in neighbor queries and obstacle checks
+every frame. Only when actual and preferred velocities are both zero, there is no static constraint, and
+selected neighbors are stationary and safely separated, the redundant ORCA solve for that tick is skipped
+and zero velocity is written back. When any condition changes, the original solver path resumes in the
+same tick. This is an internal optimization with no public API change, unchanged wiring order and
+default behavior, and no migration needed.
+
 The last system in `NavAvoidanceSystemGroup` is `NavWallConstraintSystem`: before integration it
 predicts `p + v·dt` and, when the destination is unwalkable, clears the velocity's normal component and
 keeps only the tangent, so positions are never written into a wall. The clipped tangent and axis-fallback

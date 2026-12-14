@@ -4,6 +4,17 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.7.4] — Incremental neighbor-grid refresh and redundant ORCA solve skipping
+
+### Changed
+
+- **Incremental neighbor-grid refresh** (`NavNeighborGrid.Refresh` / `NavNeighborGridBuildJob`): when the previous grid build is valid and the grid layout and agent count are unchanged, cell assignments are recomputed from current positions and compared row by row. If all match, count clearing, prefix sums and scatter are skipped. If any changed, counts are adjusted by deltas for exited and entered cells, then prefix sums and scatter are stably rebuilt with the same order-preserving semantics. Any layout or agent-count change, workspace reallocation, empty world or missing config falls back to a full `Build`. Rebuild results are bit-identical to a full build of the same input.
+- **Stationary agents skip redundant ORCA solving** (`NavAgentSleepMath`): stationary agents remain in the neighbor grid and still take part in neighbor queries and obstacle checks every frame. Only when actual and preferred velocities are both exactly zero, no static constraint line was generated, and every selected neighbor is exactly stationary and safely separated, the tick's constraint construction and linear program are skipped and zero velocity is written back. Neighbor counts are still recorded. When any condition changes, the original solver path runs in the same tick.
+
+### Notes
+
+- Internal performance optimization with no new public API, no changes to default behavior, system ordering or parameters, no new dependencies, and no migration needed for existing wiring.
+
 ## [0.7.3] — Order-preserving grid build and parallel projection
 
 ### Changed
