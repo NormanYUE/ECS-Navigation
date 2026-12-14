@@ -29,8 +29,22 @@ namespace Ember.Navigation.Tests
             for (int i = 0; i < voxels; i++) distance[i] = 255;
         }
 
+        private static void FillFree(in NavGrid grid, byte* occupancy, ushort* distance)
+        {
+            int voxels = (int)grid.VoxelCount;
+            for (int i = 0; i < (voxels + 7) / 8; i++) occupancy[i] = 0;
+            for (int i = 0; i < voxels; i++) distance[i] = ushort.MaxValue;
+        }
+
         /// <summary>把一个体素变成实体墙（占据 + 距离 0）。</summary>
         private static void Occupy(in NavGrid grid, byte* occupancy, byte* distance, int3 voxel)
+        {
+            int index = (int)grid.VoxelIndex(voxel);
+            occupancy[index >> 3] |= (byte)(1u << (index & 7));
+            distance[index] = 0;
+        }
+
+        private static void Occupy(in NavGrid grid, byte* occupancy, ushort* distance, int3 voxel)
         {
             int index = (int)grid.VoxelIndex(voxel);
             occupancy[index >> 3] |= (byte)(1u << (index & 7));
@@ -104,6 +118,151 @@ namespace Ember.Navigation.Tests
             Assert.That(clipped.x, Is.EqualTo(0f).Within(1e-4f), $"法向没清掉：{clipped}");
             Assert.That(clipped.z, Is.EqualTo(6f).Within(1e-4f), $"切向被吃掉：{clipped}");
             Assert.That(clipped.y, Is.EqualTo(0f).Within(1e-4f));
+        }
+
+        /// <summary>
+        /// 封闭 L 形墙角：主轴切向仍会撞上另一面墙，必须继续复验，不能把
+        /// “清掉一个法向后的切向”当作安全速度直接放行。
+        /// </summary>
+        [Test]
+        public void ClipVelocity_ClosedLCorner_StopsInsteadOfKeepingBlockedTangent()
+        {
+            NavGrid grid = MakeGrid(16, 16);
+            int voxels = (int)grid.VoxelCount;
+            byte* occupancy = stackalloc byte[(voxels + 7) / 8];
+            byte* distance = stackalloc byte[voxels];
+            FillFree(in grid, occupancy, distance);
+
+            OccupyWall(in grid, occupancy, distance, 8, 1);        // x = 8
+            for (int x = 0; x < grid.Dimensions.x; x++)
+                Occupy(in grid, occupancy, distance, new int3(x, 0, 8));   // z = 8
+
+            float3 position = grid.VoxelToWorld(new int3(7, 0, 7));
+            float3 velocity = new(6f, 0f, 6f);
+
+            float3 clipped = NavWallMath.ClipVelocity(
+                in grid, occupancy, distance, null, position, velocity, 0.05f, 1, out bool blocked);
+
+            Assert.That(blocked, Is.True);
+            Assert.That(math.lengthsq(clipped), Is.LessThan(1e-6f),
+                $"封闭墙角没有可走方向时必须停住，实际 {clipped}");
+        }
+
+        /// <summary>
+        /// 第 378 步的真实拐角：位置在主墙前一个体素，速度几乎沿 x、只有很小的 +y
+        /// 分量。主轴法向是 -x，清 x 后剩 +y 会撞上水平墙；改选 y 轴回退应保留
+        /// 原速度的 x 分量，沿墙滑出，而不是整颗清零。
+        /// </summary>
+        [Test]
+        public void ClipVelocity_Tick378Corner_SlidesOnSafeAxis()
+        {
+            NavGrid grid = new()
+            {
+                Origin = new float3(-53f, 22f, 0f),
+                VoxelSize = 0.5f,
+                Dimensions = new int3(32, 16, 1),
+                TileSize = 16,
+            };
+
+            int voxels = (int)grid.VoxelCount;
+            byte* occupancy = stackalloc byte[(voxels + 7) / 8];
+            byte* distance = stackalloc byte[voxels];
+            FillFree(in grid, occupancy, distance);
+
+            for (int x = 22; x < grid.Dimensions.x; x++)
+            for (int y = 8; y < grid.Dimensions.y; y++)
+                Occupy(in grid, occupancy, distance, new int3(x, y, 0));
+
+            float3 position = new(-41.790226f, 25.99993f, 0f);
+            float3 velocity = new(-5.61494637f, 0.007194742f, 0f);
+            const float deltaTime = 0.0166666675f;
+
+            float3 clipped = NavWallMath.ClipVelocity(
+                in grid, occupancy, distance, null, position, velocity, deltaTime, 26, out bool blocked);
+
+            Assert.That(blocked, Is.True);
+            Assert.That(clipped.x, Is.EqualTo(velocity.x).Within(1e-4f),
+                $"改选轴后应保留可走的 x 分量，实际 {clipped}");
+            Assert.That(clipped.y, Is.EqualTo(0f).Within(1e-4f), $"撞墙的 y 分量应清掉，实际 {clipped}");
+            Assert.That(clipped.z, Is.EqualTo(0f).Within(1e-4f));
+
+            int3 end = grid.WorldToVoxelOnGrid(position + clipped * deltaTime);
+            Assert.That(end, Is.EqualTo(new int3(22, 7, 0)),
+                $"滑动后的落点必须可走，实际体素 {end}");
+        }
+
+        [Test]
+        public void ClipVelocity_16BitDistanceField_Tick378Corner_SlidesOnSafeAxis()
+        {
+            NavGrid grid = new()
+            {
+                Origin = new float3(-53f, 22f, 0f),
+                VoxelSize = 0.5f,
+                Dimensions = new int3(32, 16, 1),
+                TileSize = 16,
+            };
+
+            int voxels = (int)grid.VoxelCount;
+            byte* occupancy = stackalloc byte[(voxels + 7) / 8];
+            ushort* distance = stackalloc ushort[voxels];
+            FillFree(in grid, occupancy, distance);
+
+            for (int x = 22; x < grid.Dimensions.x; x++)
+            for (int y = 8; y < grid.Dimensions.y; y++)
+                Occupy(in grid, occupancy, distance, new int3(x, y, 0));
+
+            float3 position = new(-41.790226f, 25.99993f, 0f);
+            float3 velocity = new(-5.61494637f, 0.007194742f, 0f);
+            const float deltaTime = 0.0166666675f;
+
+            float3 clipped = NavWallMath.ClipVelocity(
+                in grid, occupancy, null, distance, position, velocity, deltaTime, 26, out bool blocked);
+
+            Assert.That(blocked, Is.True);
+            Assert.That(clipped.x, Is.EqualTo(velocity.x).Within(1e-4f),
+                $"16 位距离场下也应保留可走的 x 分量，实际 {clipped}");
+            Assert.That(clipped.y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(grid.WorldToVoxelOnGrid(position + clipped * deltaTime), Is.EqualTo(new int3(22, 7, 0)));
+        }
+
+        /// <summary>
+        /// 3D 双轴墙：x=8 与 y=8 两面墙同时挡住，z 轴仍可走。单轴回退必须能
+        /// 保留 z 分量，同时不把 x/y 的撞墙分量带进去。
+        /// </summary>
+        [Test]
+        public void ClipVelocity_3DDoubleAxisCorner_KeepsOnlyWalkableAxis()
+        {
+            NavGrid grid = new()
+            {
+                Origin = float3.zero,
+                VoxelSize = 0.5f,
+                Dimensions = new int3(16, 16, 16),
+                TileSize = 16,
+            };
+
+            int voxels = (int)grid.VoxelCount;
+            byte* occupancy = stackalloc byte[(voxels + 7) / 8];
+            byte* distance = stackalloc byte[voxels];
+            FillFree(in grid, occupancy, distance);
+
+            for (int y = 0; y < grid.Dimensions.y; y++)
+            for (int z = 0; z < grid.Dimensions.z; z++)
+                Occupy(in grid, occupancy, distance, new int3(8, y, z));
+
+            for (int x = 0; x < grid.Dimensions.x; x++)
+            for (int z = 0; z < grid.Dimensions.z; z++)
+                Occupy(in grid, occupancy, distance, new int3(x, 8, z));
+
+            float3 position = grid.VoxelToWorld(new int3(7, 7, 8));
+            float3 velocity = new(6f, 6f, 4f);
+
+            float3 clipped = NavWallMath.ClipVelocity(
+                in grid, occupancy, distance, null, position, velocity, 0.05f, 1, out bool blocked);
+
+            Assert.That(blocked, Is.True);
+            Assert.That(clipped.x, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(clipped.y, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(clipped.z, Is.EqualTo(4f).Within(1e-4f), $"双轴墙应只留可走的 z 轴，实际 {clipped}");
         }
 
         [Test]

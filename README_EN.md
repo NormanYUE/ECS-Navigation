@@ -47,9 +47,12 @@ Integration uses `Ember.Core`'s `MotionSystemGroup`; skip it if your project alr
 
 The last system in `NavAvoidanceSystemGroup` is `NavWallConstraintSystem`: before integration it
 predicts `p + v·dt` and, when the destination is unwalkable, clears the velocity's normal component and
-keeps only the tangent, so positions are never written into a wall. If you register systems
-individually, place it **after every velocity writer and before integration**; otherwise it is not
-wired in — positions still enter walls and only post-hoc projection pulls them back (jitter).
+keeps only the tangent, so positions are never written into a wall. The clipped tangent and axis-fallback
+candidates are revalidated with the same segment test (at most 4 segments per candidate path): at a
+corner, a tangent that runs into the other wall is replaced by an axis that can actually be travelled,
+instead of being released into the wall. If you register systems individually, place it **after every
+velocity writer and before integration**; otherwise it is not wired in — positions still enter walls and
+only post-hoc projection pulls them back (jitter).
 
 ### Projection (anti-wall-clipping) — fallback, **still register it**
 

@@ -4,6 +4,19 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.7.2] — Revalidate clipping at corners
+
+### Fixed
+
+- **`NavWallMath.ClipVelocity` revalidates the clipped path**: after clearing the primary normal, the
+  tangent can still run into another wall (L-shaped or block corners). The primary path and candidate
+  revalidation now share one segmented test; when the tangent is blocked, candidates fall back axis by
+  axis from the original limited velocity, and a 3D double-axis corner keeps the only walkable single
+  axis. At most 4 segments per candidate path. This fixes agents being written into an unwalkable voxel
+  at a corner and then pulled back 0.3–0.8 m by projection.
+- `NavWallConstraintSystem` / `NavWallMath` cost and prediction-range comments now say “at most four
+  segments per candidate path”.
+
 ## [0.7.1] — Framework dependencies
 
 - Update dependencies to `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.11, `com.ember.collision` 1.0.20. No changes to Navigation runtime code.
@@ -15,7 +28,8 @@ All notable changes to Ember Navigation.
 - **`NavWallConstraintSystem`** (registered automatically, last in `NavAvoidanceSystemGroup`): predicts
   `p + v·dt` before integration and clears the velocity's normal component — leaving only the tangent —
   when the predicted position is unwalkable. Positions are **never written into a wall**; agents slide
-  along it. At most 4 predicted-voxel tests per agent; stationary agents are skipped with no query.
+  along it. At most 4 predicted-voxel segments per candidate path; stationary agents are skipped with
+  no query.
 - **`NavWallMath`**: `ClipVelocity` / `ExitDirection` / `TryStepToWalkable` / `RemoveNormal` /
   `QuantizeDirection` — pure, allocation-free functions pinned directly by CLI tests (`NavWallMathTests`).
 - **`ProjectionTickStats.CorrectedAgents` / `UnresolvedAgents` / `CrossedWallPrevented`**: separates

@@ -4,6 +4,15 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.7.2] — 墙角裁剪复验
+
+### Fixed
+
+- **`NavWallMath.ClipVelocity` 复验裁剪后的路径**：清掉主轴法向后，切向仍可能撞上另一面墙（L 形/方块拐角）。
+  现在主路径与候选复验共用同一逐段判定，切向不通时从原始受限速度按轴回退，并在 3D 双轴墙中保留仅剩的
+  可走单轴；每条候选路径最多 4 段。修复了代理在墙角被写入不可走体素、随后被投影 0.3–0.8 m 拉回的抖动。
+- `NavWallConstraintSystem` / `NavWallMath` 的成本与预测范围说明同步为“每条候选路径最多四段”。
+
 ## [0.7.1] — 更新框架依赖
 
 - 依赖更新为 `com.ember.ecs` 1.17.0、`com.ember.core` 2.1.11、`com.ember.collision` 1.0.20。Navigation 运行时代码保持不变。
@@ -14,7 +23,7 @@ All notable changes to Ember Navigation.
 
 - **`NavWallConstraintSystem`**（随 `NavAvoidanceSystemGroup` 自动注册，排在组内最后）：积分前预测
   `p + v·dt`，落点不可走就清掉速度的法向分量、只留切向，位置**从来不会被写进墙里**，代理沿墙滑动。
-  逐代理最多 4 次预测体素判定；静止代理直接跳过，不付任何查询。
+  每条候选路径最多 4 段预测体素判定；静止代理直接跳过，不付任何查询。
 - **`NavWallMath`**：`ClipVelocity` / `ExitDirection` / `TryStepToWalkable` / `RemoveNormal` /
   `QuantizeDirection`，纯函数、零分配，CLI 单测直接钉住（`NavWallMathTests`）。
 - **`ProjectionTickStats.CorrectedAgents` / `UnresolvedAgents` / `CrossedWallPrevented`**：区分

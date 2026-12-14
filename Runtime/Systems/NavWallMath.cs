@@ -47,6 +47,10 @@ namespace Ember.Navigation
         /// 任一段不可走即裁剪。位移超过上限时按比例缩到上限 —— 见
         /// <see cref="MaxPredictionVoxels"/>。慢速代理（本包常态）只付一次判定，热路径不变。
         ///
+        /// <b>裁剪后的复验</b>：清掉主轴法向后，切向仍可能撞上另一面墙（L 形/方块拐角），
+        /// 所以切向和轴回退候选都复用同一套逐段判定；每条候选路径最多
+        /// <see cref="MaxPredictionVoxels"/> 段，不会把“看起来是切向”的撞墙速度直接放行。
+        ///
         /// <b>已经站在墙里时</b>：允许朝外的分量通过（否则代理永远出不来，等于判死刑），
         /// 但只放行「外向分量 + 切向」——落点刚被判为不可走，原样放行整个速度
         /// 等于把位置写进另一堵墙。位置侧的纠正由 <see cref="NavProjectionSystem"/> 负责。
@@ -94,21 +98,12 @@ namespace Ember.Navigation
             int samples = (int)math.clamp(
                 math.ceil(distance / voxelSize), 1f, (float)MaxPredictionVoxels);
 
-            int3 voxel = int3.zero;
-            bool reachable = true;
-            for (int i = 1; i <= samples; i++)
-            {
-                voxel = grid.WorldToVoxelOnGrid(position + delta * (i / (float)samples));
-                if (grid.IsInside(voxel)
-                    && NavProjectionSystem.IsWalkableRaw(
-                        in grid, occupancy, distance8, distance16, voxel, required))
-                    continue;
-
-                reachable = false;
-                break;
-            }
-
-            if (reachable) return velocity;
+            // 主路径与后面的候选复验共用同一套逐段判定；候选只复用这里算出的
+            // samples，不再为更短的速度重复开平方。
+            if (IsPathClear(
+                    in grid, occupancy, distance8, distance16,
+                    position, delta, samples, required, out int3 voxel))
+                return velocity;
 
             blocked = true;
 
@@ -123,13 +118,107 @@ namespace Ember.Navigation
                 || !NavProjectionSystem.IsWalkableRaw(
                     in grid, occupancy, distance8, distance16, current, required);
 
-            if (!stranded || math.lengthsq(normalDirection) <= 0f) return tangential;
+            if (stranded)
+            {
+                // 已在墙里：保留原来的向外逃生语义，不拿候选路径把它覆盖掉。
+                if (math.lengthsq(normalDirection) <= 0f) return tangential;
 
-            // 已在墙里：只放行外向分量 + 切向。原样放行整个速度会把位置写进另一堵墙。
-            float3 outward = math.normalize(normalDirection);
-            float outwardSpeed = math.max(0f, math.dot(velocity, outward));
-            return outwardSpeed * outward + tangential;
+                // 已在墙里：只放行外向分量 + 切向。原样放行整个速度会把位置写进另一堵墙。
+                float3 outward = math.normalize(normalDirection);
+                float outwardSpeed = math.max(0f, math.dot(velocity, outward));
+                return outwardSpeed * outward + tangential;
+            }
+
+            // 当前体素可走：先复验清掉主轴法向后的切向。切向本身仍可能撞上
+            // 另一面墙（L 形墙角），不能只因为它“看起来是切向”就放行。
+            if (math.lengthsq(tangential) <= 0f) return float3.zero;
+            if (IsPathClear(
+                    in grid, occupancy, distance8, distance16,
+                    position, tangential * deltaTime, samples, required, out _))
+                return tangential;
+
+            // 轴回退只从原始受限速度删一个轴分量；不基于已经删过的 tangential
+            // 继续删，避免把两个方向叠加成既非原速度也不贴墙的向量。
+            for (int axis = 0; axis < 3; axis++)
+            {
+                float3 candidateNormal = AxisNormal(axis);
+                if (math.abs(math.dot(candidateNormal, normalDirection)) > 0f) continue;
+                if (math.abs(math.dot(velocity, candidateNormal)) <= 0f) continue;
+
+                float3 candidate = RemoveNormal(velocity, candidateNormal);
+                if (math.lengthsq(candidate) <= 0f) continue;
+                if (IsPathClear(
+                        in grid, occupancy, distance8, distance16,
+                        position, candidate * deltaTime, samples, required, out _))
+                    return candidate;
+            }
+
+            // 3D 双轴墙：两个轴都堵住时，保留原始受限速度里仅剩的一个可走轴。
+            // 这仍然是原速度的投影，方向不会反转，也不会绕过 stranded 的逃生分支。
+            for (int axis = 0; axis < 3; axis++)
+            {
+                float3 candidate = KeepAxis(velocity, axis);
+                if (math.lengthsq(candidate) <= 0f) continue;
+                if (IsPathClear(
+                        in grid, occupancy, distance8, distance16,
+                        position, candidate * deltaTime, samples, required, out _))
+                    return candidate;
+            }
+
+            return float3.zero;
         }
+
+        /// <summary>
+        /// 沿 <paramref name="delta"/> 逐段预测并判可走。主路径与裁剪后的候选路径共用
+        /// 这一份实现：段数由调用方按原位移算好（上限 <see cref="MaxPredictionVoxels"/>），
+        /// 候选路径只复用同一个段数，不再重复计算长度或开平方。
+        /// </summary>
+        /// <returns>整段路径都可走时返回 <c>true</c>；否则在 <paramref name="blockedVoxel"/>
+        /// 返回第一个不可走体素。</returns>
+        private static unsafe bool IsPathClear(
+            in NavGrid grid,
+            byte* occupancy,
+            byte* distance8,
+            ushort* distance16,
+            float3 position,
+            float3 delta,
+            int samples,
+            int required,
+            out int3 blockedVoxel)
+        {
+            int count = math.clamp(samples, 1, MaxPredictionVoxels);
+            blockedVoxel = int3.zero;
+
+            for (int i = 1; i <= count; i++)
+            {
+                int3 voxel = grid.WorldToVoxelOnGrid(position + delta * (i / (float)count));
+                blockedVoxel = voxel;
+                if (grid.IsInside(voxel)
+                    && NavProjectionSystem.IsWalkableRaw(
+                        in grid, occupancy, distance8, distance16, voxel, required))
+                    continue;
+
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>单轴单位法向；<paramref name="axis"/> 只能是 0/1/2。</summary>
+        private static float3 AxisNormal(int axis) => axis switch
+        {
+            0 => new float3(1f, 0f, 0f),
+            1 => new float3(0f, 1f, 0f),
+            _ => new float3(0f, 0f, 1f),
+        };
+
+        /// <summary>只保留速度的一个轴分量，符号不变（不制造反向速度）。</summary>
+        private static float3 KeepAxis(float3 velocity, int axis) => axis switch
+        {
+            0 => new float3(velocity.x, 0f, 0f),
+            1 => new float3(0f, velocity.y, 0f),
+            _ => new float3(0f, 0f, velocity.z),
+        };
 
         /// <summary>
         /// 不可走体素 → 「同侧」外推方向（世界空间向量，未单位化：梯度量级即可）。
