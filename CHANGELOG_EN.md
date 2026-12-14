@@ -4,6 +4,33 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.7.3] — Order-preserving grid build and parallel projection
+
+### Changed
+
+- **`NavAgentSystem`**: neighbor-grid construction now runs as a single order-preserving Burst `IJob`
+  (`NavNeighborGridBuildJob`); the dependent `NavAgentJob` still solves agents in parallel, and both
+  jobs complete within the same `OnTick` along the dependency chain. Grid construction keeps its
+  order-preserving semantics (agents within a cell stay sorted by index; counts and scatter match the
+  previous implementation). Snapshot gathering reads per-chunk column pointers directly and folds the
+  bounding box and max radius into the same pass.
+- **Capacity safety for dynamic agent growth**: `m_CellIndices` now grows with agent capacity
+  (decoupled from grid allocation), preventing out-of-bounds access when agents are added without the
+  grid growing. The grid workspace grows geometrically to avoid reallocating on small bounding-box
+  increases.
+- **`NavProjectionSystem`**: detection and correction run chunk-parallel in Burst
+  (`NavProjectionJob`, one task per chunk); the main thread aggregates the per-chunk stats after
+  `Complete` in the same tick. Behavior is unchanged: optional `LinearVelocity` / `LocalToWorld`
+  columns are written only when present, corrections stay on the same side and never cross walls,
+  projection remains the fallback after integration, and system ordering and default parameters are
+  unchanged.
+
+### Notes
+
+- No API or default-parameter changes and no new public API or dependencies; existing wiring remains
+  valid, with no migration required. Projects registering systems individually must still register
+  `NavProjectionGroup` after integration.
+
 ## [0.7.2] — Revalidate clipping at corners
 
 ### Fixed

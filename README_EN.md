@@ -45,6 +45,10 @@ manager.GetTicker(fixedIdx).Register<MotionSystemGroup>();        // integration
 ORCA's time-horizon prediction needs a stable step, so the avoidance chain runs on the fixed ticker.
 Integration uses `Ember.Core`'s `MotionSystemGroup`; skip it if your project already has its own.
 
+Since 0.7.3, neighbor-grid construction runs as a single order-preserving Burst job, avoidance solving
+runs in parallel after it, and projection detects and corrects agents in parallel per chunk. The ticker
+wiring above is unchanged — projection must still be registered after integration.
+
 The last system in `NavAvoidanceSystemGroup` is `NavWallConstraintSystem`: before integration it
 predicts `p + v·dt` and, when the destination is unwalkable, clears the velocity's normal component and
 keeps only the tangent, so positions are never written into a wall. The clipped tangent and axis-fallback
@@ -77,8 +81,8 @@ occupied voxel blocked the way — an immunity counter, not a problem counter.
 `NavAvoidanceSystemGroup` would run it before integration, so the correction is immediately undone.
 
 **Cost**: in steady state penetration should be 0 and projection is just the full scan of one voxel test
-per agent (the earlier 10k-unit baseline was 2.1 ms, 2.4 ms peak, including the old correction path; now
-it is an upper bound). Without projection there is no fallback for cases the velocity constraint cannot
+per agent (the earlier 10k-unit baseline was 2.1 ms, 2.4 ms peak, including the old correction path;
+historical data only). Without projection there is no fallback for cases the velocity constraint cannot
 cover; if you disable it, document that decision.
 
 ## Baking

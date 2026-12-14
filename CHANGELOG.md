@@ -4,6 +4,26 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.7.3] — 保序网格建表与并行投影
+
+### Changed
+
+- **`NavAgentSystem`**：邻居网格建表改由单个保序的 Burst `IJob`（`NavNeighborGridBuildJob`）执行；
+  依赖它的 `NavAgentJob` 仍按代理并行求解，两个作业在同一次 `OnTick` 内按依赖链完成。建表语义保持
+  保序（同格内按代理下标升序、格计数与散布结果与旧版一致）。收集快照时按 chunk 直接取列指针，
+  并在同一趟里合并包围盒与最大半径。
+- **动态增员的容量安全**：`m_CellIndices` 随代理容量一起扩容（不再与网格分配绑定），避免网格大小
+  未变而代理增加时越界；网格工作区改为几何增长，减少包围盒微增触发的重分配。
+- **`NavProjectionSystem`**：检测与纠正改为 Burst 分块并行（`NavProjectionJob`，每 chunk 一个任务），
+  同一 tick 内 `Complete` 后由主线程汇总逐块统计。保持原有行为：可选组件
+  `LinearVelocity` / `LocalToWorld` 按原型存在与否写回、只沿同侧外推不跨墙、投影仍是积分后的兜底；
+  系统顺序与默认参数不变。
+
+### Notes
+
+- 无 API 与默认值变动，无新增公共 API 或依赖；原有接入方式仍可用，无需迁移。逐个注册系统的业务
+  仍需保证 `NavProjectionGroup` 在积分之后。
+
 ## [0.7.2] — 墙角裁剪复验
 
 ### Fixed
