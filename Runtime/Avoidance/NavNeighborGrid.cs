@@ -65,6 +65,59 @@ namespace Ember.Navigation
             maxRadius > 0f ? 2f * maxRadius : 1f;
 
         /// <summary>
+        /// 增量刷新：复用上一 tick 已验证的格归属（<paramref name="cellIndices"/> 与
+        /// <paramref name="cellCounts"/> 精确），逐稠密行用与 <see cref="Build"/> 相同的
+        /// <see cref="CellOf"/> / <see cref="Index"/> 纯函数重算当前格并比较 ——
+        /// 全部相同时零工作直接返回 false（跳过整格清零、前缀和与散布）；
+        /// 有变化时对移出格减 1、新格加 1，再走 <see cref="BlockScan.ScanSerial"/> +
+        /// <see cref="Scatter"/> 稳定重建，返回 true。
+        ///
+        /// 重建结果与同输入的全量 <see cref="Build"/> 位级一致（Scatter 逐代理按下标
+        /// 升序写入，同格内保持代理下标升序）。行重排 / 同数量销毁重建由逐行实际归格
+        /// 判定，不依赖静止速度或实体数量。
+        ///
+        /// 前置条件（由 NavAgentSystem 保证）：布局与上次建表完全一致、agentCount 相同、
+        /// 期间无工作区重分配、cellCounts 为上次成功建表的精确计数。
+        /// 长度契约与 <see cref="Build"/> 相同。
+        /// </summary>
+        /// <returns>true = 至少一行格归属变化并已重建；false = 全部映射相同，未做任何写。</returns>
+        internal static bool Refresh(
+            int3 gridSize,
+            float3 origin,
+            float cellSize,
+            CollisionDimension dimension,
+            float3* positions,
+            int agentCount,
+            int* cellIndices,
+            int* cellCounts,
+            int cellCount,
+            int* cellStarts,
+            int* cellCursors,
+            int* blockTotals,
+            int blockSize,
+            int* sortedAgents)
+        {
+            bool changed = false;
+            for (int i = 0; i < agentCount; i++)
+            {
+                int newCell = Index(gridSize, CellOf(origin, cellSize, gridSize, positions[i], dimension));
+                int oldCell = cellIndices[i];
+                if (newCell == oldCell) continue;
+
+                cellCounts[oldCell]--;
+                cellCounts[newCell]++;
+                cellIndices[i] = newCell;
+                changed = true;
+            }
+
+            if (!changed) return false;
+
+            BlockScan.ScanSerial(cellCounts, cellStarts, cellCount, blockSize, blockTotals);
+            Scatter(cellIndices, agentCount, cellStarts, cellCursors, cellCount, sortedAgents);
+            return true;
+        }
+
+        /// <summary>
         /// 建表：计数 → 前缀和 → 散布。
         /// <paramref name="cellIndices"/> / <paramref name="cellCounts"/> / <paramref name="cellStarts"/> /
         /// <paramref name="cellCursors"/> 长度均须 &gt;= <see cref="CellCount"/>；

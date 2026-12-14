@@ -94,6 +94,7 @@ namespace Ember.Navigation
             Dispose(ref m_CellCursors);
             Dispose(ref m_BlockTotals);
             Dispose(ref m_SortedAgents);
+            m_GridValid = false;
             Dispose(ref m_NeighborIndices);
             Dispose(ref m_NeighborDistances);
             Dispose(ref m_Lines);
@@ -104,12 +105,21 @@ namespace Ember.Navigation
         protected override void OnTick(SystemContext ctx)
         {
             World world = ctx.World;
-            if (!world.TryGetSingleton<NavConfig>(out Entity configOwner)) return;
+            if (!world.TryGetSingleton<NavConfig>(out Entity configOwner))
+            {
+                m_GridValid = false;
+                return;
+            }
             NavConfig config = world.GetComponent<NavConfig>(configOwner);
 
             ReadOnlyChunkList chunks = world.CompileQuery(m_Query).GetChunks();
             int agentCount = CountAgents(chunks);
-            if (agentCount <= 0) return;
+            if (agentCount <= 0)
+            {
+                // 空世界：下次重返必须走全量 Build（稠密行已整体换代）。
+                m_GridValid = false;
+                return;
+            }
 
             EnsureCapacity(agentCount, config);
             // 距离场指针先解析：若此处抛异常，本 tick 还没有任何已调度的 Job 需要 Complete。
@@ -149,9 +159,15 @@ namespace Ember.Navigation
                 DistanceBits = m_DistanceBits,
                 MaxBakeRadius = m_MaxBakeRadius,
             };
-            // 建表 Job 与求解 Job 在同一 tick 内完成：handle 依赖保证建表先于求解，
+            // 建表/刷新 Job 与求解 Job 在同一 tick 内完成：handle 依赖保证建表先于求解，
             // 只在这里 Complete 一次，不跨 tick 挂起。
             job.Schedule(agentCount, BlockSize, gridBuild).Complete();
+
+            // Complete 成功才标记有效并记录代理数/维度；失效路径不会留下半成品
+            // （刷新 Job 要么零工作、要么完整重建计数与散布后才返回）。
+            m_GridValid = true;
+            m_LastAgentCount = agentCount;
+            m_LastDimension = config.Dimension;
 
             WriteBack(chunks);
         }
@@ -223,20 +239,48 @@ namespace Ember.Navigation
         }
 
         /// <summary>
-        /// 求网格参数并调度建表 Job（Count/Scan/Scatter 在 Job 内执行，保序语义不变）。
+        /// 求网格参数并调度建表 / 增量刷新 Job（Count/Scan/Scatter 在 Job 内执行，保序语义不变）。
         /// NeighborCellSize &lt;= 0 时仍取 2 × 最大半径，默认语义与旧版一致。
+        ///
+        /// 增量刷新条件（全部满足才置 Mode=1 走 NavNeighborGrid.Refresh，否则 Mode=0 全量 Build）：
+        /// 上次建表成功、代理数不变、网格布局（origin/size/cellSize/dimension）逐字段相同、
+        /// 期间无任何工作区重分配。Refresh 内部逐行重算当前格与旧 CellIndices 比较：
+        /// 全部相同则零工作返回；有变化则 ±1 计数后走既有 ScanSerial+Scatter 稳定重建，
+        /// 结果与同输入全量 Build 位级一致。
         /// </summary>
         private JobHandle BuildNeighborGrid(int agentCount, float maxRadius,
             float3 min, float3 max, in NavConfig config)
         {
-            m_CellSize = config.NeighborCellSize > 0f
+            // 本 tick 布局先落局部量；字段此刻仍是上一帧成功建表的值，直接用于比较。
+            float cellSize = config.NeighborCellSize > 0f
                 ? config.NeighborCellSize
                 : NavNeighborGrid.SuggestCellSize(maxRadius);
-            m_MaxRadius = maxRadius;
-            m_GridOrigin = min;
-            m_GridSize = NavNeighborGrid.ResolveGridSize(min, max, m_CellSize, config.Dimension);
+            float3 origin = min;
+            int3 gridSize = NavNeighborGrid.ResolveGridSize(min, max, cellSize, config.Dimension);
+            int cellCount = CheckedGridCellCount(gridSize);
 
-            int cellCount = CheckedGridCellCount(m_GridSize);
+            bool layoutUnchanged = m_GridValid
+                && agentCount == m_LastAgentCount
+                && gridSize.Equals(m_GridSize)
+                && origin.Equals(m_GridOrigin)
+                && cellSize.Equals(m_CellSize)
+                && config.Dimension == m_LastDimension
+                && m_CellIndices.IsCreated && m_CellIndices.Length >= agentCount
+                && m_SortedAgents.IsCreated && m_SortedAgents.Length >= agentCount
+                && m_CellCounts.IsCreated && m_CellCounts.Length >= cellCount
+                && m_CellStarts.IsCreated && m_CellStarts.Length >= cellCount
+                && m_CellCursors.IsCreated && m_CellCursors.Length >= cellCount
+                && m_BlockTotals.IsCreated;
+
+            // 调度前先失效：只有本次 Complete 成功后才重新置 true，
+            // Job 抛异常 / 未执行时下一 tick 必然走全量 Build，不会误用半代状态。
+            m_GridValid = false;
+
+            // 比较完成，提交本 tick 布局。
+            m_CellSize = cellSize;
+            m_MaxRadius = maxRadius;
+            m_GridOrigin = origin;
+            m_GridSize = gridSize;
             EnsureGridCapacity(cellCount);
 
             var buildJob = new NavNeighborGridBuildJob
@@ -253,7 +297,9 @@ namespace Ember.Navigation
                 CellSize = m_CellSize,
                 Dimension = config.Dimension,
                 AgentCount = agentCount,
+                CellCount = cellCount,
                 BlockSize = BlockSize,
+                Mode = layoutUnchanged ? (byte)1 : (byte)0,
             };
             return buildJob.Schedule();
         }
@@ -308,6 +354,8 @@ namespace Ember.Navigation
         {
             if (agentCount > m_AgentCapacity)
             {
+                // 代理侧工作区重分配：m_CellIndices 换代，增量刷新不可信。
+                m_GridValid = false;
                 m_AgentCapacity = GrowCapacity(m_AgentCapacity, agentCount, 64);
                 Reallocate(ref m_Positions, m_AgentCapacity);
                 Reallocate(ref m_Velocities, m_AgentCapacity);
@@ -321,6 +369,8 @@ namespace Ember.Navigation
                 Reallocate(ref m_SortedAgents, m_AgentCapacity);
                 Reallocate(ref m_CellIndices, m_AgentCapacity);
             }
+
+
 
             int maxNeighbors = math.max(1, config.MaxNeighbors);
             long neighborCapacity = (long)m_AgentCapacity * maxNeighbors;
@@ -348,6 +398,8 @@ namespace Ember.Navigation
         {
             if (m_CellCounts.IsCreated && m_CellCounts.Length >= cellCount) return;
 
+            // 格侧工作区重分配：cellCounts/starts/cursors 换代，增量刷新不可信。
+            m_GridValid = false;
             int cellCapacity = GrowCapacity(m_CellCapacity, cellCount, 64);
             m_CellCapacity = cellCapacity;
             Reallocate(ref m_CellCounts, cellCapacity);
@@ -400,6 +452,14 @@ namespace Ember.Navigation
         private float3 m_GridOrigin;
         private float m_CellSize = 1f;
         private float m_MaxRadius = 1f;
+
+        // ---- 增量刷新状态（仅实例成员，无静态） ----
+        // m_GridValid 只在上一次建表 Job 成功 Complete 后置 true；
+        // 任何重分配 / 布局变化 / 代理数变化 / 维度变化都会先置 false。
+        // 布局比较直接复用 m_GridSize / m_GridOrigin / m_CellSize 的上一帧值，不另存镜像。
+        private bool m_GridValid;
+        private int m_LastAgentCount = -1;
+        private CollisionDimension m_LastDimension;
 
         private long m_DistanceFieldPtr;
         private NavGrid m_ObstacleGrid;
