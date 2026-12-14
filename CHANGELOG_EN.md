@@ -4,6 +4,12 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.6.1] — Framework dependencies
+
+### Changed
+
+- Use `com.ember.ecs` 1.16.1, `com.ember.core` 2.1.10, `com.ember.collision` 1.0.19 for the entity and component CRUD improvements in Ember 1.16.1.
+
 ## [0.6.0] — Projection: on by default, 4.2× faster
 
 ### Added

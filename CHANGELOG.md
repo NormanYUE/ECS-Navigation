@@ -4,6 +4,12 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.6.1] — 更新框架依赖
+
+### Changed
+
+- 依赖更新为 `com.ember.ecs` 1.16.1、`com.ember.core` 2.1.10、`com.ember.collision` 1.0.19，接入 Ember 1.16.1 的实体和组件增删改查优化。
+
 ## [0.6.0] — 投影：默认接入 + 4.2 倍提速
 
 ### Added
