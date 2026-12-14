@@ -135,6 +135,25 @@ namespace Ember.Navigation
                 obstacleLineCount = 1;
             }
 
+            // 静止休眠：本代理实际速度与期望速度都精确为零、判定参数正常、未产生静态约束线，
+            // 且全部选中邻居精确静止且安全分离时，原求解器的输出必为零（见 NavAgentSleepMath）——
+            // 跳过构线与线性规划，写回零速度；NeighborCounts 仍按原样记录，睡眠者留在邻居网格内。
+            // 任一条件不满足（新命令、被碰、邻居运动、重叠、静态约束、参数异常）立即走原求解路径；
+            // 判定只读当前 tick 的完整查询结果，不用跨帧标志或距离阈值屏蔽邻居影响。
+            if (obstacleLineCount == 0
+                && NavAgentSleepMath.BasicsAreSleepable(position, velocity, Preferred[index],
+                    radius, MaxSpeeds[index], TimeHorizon, TimeHorizonObst, TimeStep)
+                && NavAgentSleepMath.NeighborsAreSleepSafe(radius, TimeHorizon, neighborCount,
+                    (int*)NeighborIndices.GetUnsafePtr() + neighborOffset,
+                    (float*)NeighborDistances.GetUnsafePtr() + neighborOffset,
+                    (float3*)Velocities.GetUnsafeReadOnlyPtr(),
+                    (float*)Radii.GetUnsafeReadOnlyPtr()))
+            {
+                NewVelocities[index] = float3.zero;
+                NeighborCounts[index] = neighborCount;
+                return;
+            }
+
             for (int i = 0; i < neighborCount && lineCount < MaxLines; i++)
             {
                 int other = NeighborIndices[neighborOffset + i];
