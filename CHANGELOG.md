@@ -4,6 +4,10 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.7.1] — 更新框架依赖
+
+- 依赖更新为 `com.ember.ecs` 1.17.0、`com.ember.core` 2.1.11、`com.ember.collision` 1.0.20。Navigation 运行时代码保持不变。
+
 ## [0.7.0] — 墙体约束：积分前挡墙 + 纠正不跨墙
 
 ### Added

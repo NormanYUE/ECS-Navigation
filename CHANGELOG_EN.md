@@ -4,6 +4,10 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.7.1] — Framework dependencies
+
+- Update dependencies to `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.11, `com.ember.collision` 1.0.20. No changes to Navigation runtime code.
+
 ## [0.7.0] — Wall constraint: blocked before integration, corrected without crossing walls
 
 ### Added
