@@ -4,6 +4,38 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.7.0] — 墙体约束：积分前挡墙 + 纠正不跨墙
+
+### Added
+
+- **`NavWallConstraintSystem`**（随 `NavAvoidanceSystemGroup` 自动注册，排在组内最后）：积分前预测
+  `p + v·dt`，落点不可走就清掉速度的法向分量、只留切向，位置**从来不会被写进墙里**，代理沿墙滑动。
+  逐代理最多 4 次预测体素判定；静止代理直接跳过，不付任何查询。
+- **`NavWallMath`**：`ClipVelocity` / `ExitDirection` / `TryStepToWalkable` / `RemoveNormal` /
+  `QuantizeDirection`，纯函数、零分配，CLI 单测直接钉住（`NavWallMathTests`）。
+- **`ProjectionTickStats.CorrectedAgents` / `UnresolvedAgents` / `CrossedWallPrevented`**：区分
+  「纠正成功」「仍穿透但拒绝跨墙（保持原位）」「因前方被占据体素挡住而拒绝外推」。
+  `ProjectedAgents` 保留旧名，与 `CorrectedAgents` 同值。
+
+### Changed
+
+- **`NavProjectionSystem` 改为同侧逐体素外推**：不再「环形搜索第一个可走体素」—— 1.5 m 薄墙两侧
+  都在搜索范围内，旧实现会把代理甩到墙的另一侧。现在只沿距离场梯度给出的同侧方向走
+  ≤ `MaxExitSteps`（3）步，每步要求候选体素未被占据，撞上占据体素或越界就保持原位；写回后复验落点。
+- 纠正成功时**连带清速度法向**（留切向），并**同 tick 写 `LocalToWorld.c3`**，消除
+  「顶墙 → 拉回 → 再顶」的每帧阶跃与渲染滞后一帧。
+- `ProjectionTickStats` 增加 8 参数构造函数；旧 5 参数构造函数保留（新增字段取 0 / 与
+  `projectedAgents` 同值），既有诊断脚本不必改。
+- 投影的成本结构随之改变：正道是每代理 ≤3 次体素判定，环形搜索只在距离场梯度为零时用来取方向。
+  稳态下 `PenetratingAgents` 应为 0，投影只剩全量扫描。
+
+### Notes
+
+- 自己逐个注册系统的业务侧，必须把 `NavWallConstraintSystem` 插在「所有写速度的系统之后、积分之前」；
+  否则位置照旧进墙，只能靠事后投影拉回，表现为抖动。
+- 行为由 `NavWallMathTests`（速度裁剪 / 同侧外推 / 不跨墙）与 `NavProjectionRawTests`
+  （位集边界、距离场、扫描顺序）锁定。
+
 ## [0.6.1] — 更新框架依赖
 
 ### Changed

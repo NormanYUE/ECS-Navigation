@@ -45,7 +45,13 @@ manager.GetTicker(fixedIdx).Register<MotionSystemGroup>();        // integration
 ORCA's time-horizon prediction needs a stable step, so the avoidance chain runs on the fixed ticker.
 Integration uses `Ember.Core`'s `MotionSystemGroup`; skip it if your project already has its own.
 
-### Projection (anti-wall-clipping) — **on by default**
+The last system in `NavAvoidanceSystemGroup` is `NavWallConstraintSystem`: before integration it
+predicts `p + v·dt` and, when the destination is unwalkable, clears the velocity's normal component and
+keeps only the tangent, so positions are never written into a wall. If you register systems
+individually, place it **after every velocity writer and before integration**; otherwise it is not
+wired in — positions still enter walls and only post-hoc projection pulls them back (jitter).
+
+### Projection (anti-wall-clipping) — fallback, **still register it**
 
 Register the projection group after integration:
 
@@ -53,17 +59,24 @@ Register the projection group after integration:
 manager.GetTicker(fixedIdx).Register<NavProjectionGroup>();   // must come after integration
 ```
 
-**Why it is mandatory**: ORCA is a soft constraint — it solves for "least collision" velocity and does
-not guarantee the result stays inside the walkable area. An agent pushed into a wall **never gets out**
-(pathfinding fails outright when the start voxel is unwalkable, and the failure is not retried). Measured
-with 10k units: with projection off, the penetration rate grows monotonically — 4.2% (6.5 s) → 30.9%
-(21.6 s) → 38.3% (37.5 s).
+**It is now the fallback, not the primary defence**: `NavWallConstraintSystem` keeps positions out of
+walls before integration; projection covers what it cannot — a missing velocity constraint, teleports,
+spawns inside a wall, bake changes.
+
+**Corrections never cross a wall**: the agent is extrapolated voxel by voxel along the same side given by
+the distance-field gradient (≤3 steps), and every candidate voxel must be unoccupied. If it cannot get
+out, it **stays in place** and counts in `ProjectionTickStats.UnresolvedAgents` — never snapped to the
+far side. A successful correction also clears the velocity's normal and writes `LocalToWorld` in the same
+tick, so rendering does not lag a frame. `CrossedWallPrevented` counts extrapolations refused because an
+occupied voxel blocked the way — an immunity counter, not a problem counter.
 
 **Ordering matters**: projection reads post-integration positions. Folding it into
 `NavAvoidanceSystemGroup` would run it before integration, so the correction is immediately undone.
 
-**Cost**: ~2.1 ms at 10k units (2.4 ms peak), about a quarter of the ~8 ms simulation.
-Not registering it means "permanent wall clipping is allowed"; if you disable it, document that decision.
+**Cost**: in steady state penetration should be 0 and projection is just the full scan of one voxel test
+per agent (the earlier 10k-unit baseline was 2.1 ms, 2.4 ms peak, including the old correction path; now
+it is an upper bound). Without projection there is no fallback for cases the velocity constraint cannot
+cover; if you disable it, document that decision.
 
 ## Baking
 

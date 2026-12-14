@@ -4,6 +4,44 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.7.0] — Wall constraint: blocked before integration, corrected without crossing walls
+
+### Added
+
+- **`NavWallConstraintSystem`** (registered automatically, last in `NavAvoidanceSystemGroup`): predicts
+  `p + v·dt` before integration and clears the velocity's normal component — leaving only the tangent —
+  when the predicted position is unwalkable. Positions are **never written into a wall**; agents slide
+  along it. At most 4 predicted-voxel tests per agent; stationary agents are skipped with no query.
+- **`NavWallMath`**: `ClipVelocity` / `ExitDirection` / `TryStepToWalkable` / `RemoveNormal` /
+  `QuantizeDirection` — pure, allocation-free functions pinned directly by CLI tests (`NavWallMathTests`).
+- **`ProjectionTickStats.CorrectedAgents` / `UnresolvedAgents` / `CrossedWallPrevented`**: separates
+  "corrected", "still penetrating but kept in place rather than crossing", and "extrapolation refused
+  because an occupied voxel blocks the way". `ProjectedAgents` is kept as an alias of `CorrectedAgents`.
+
+### Changed
+
+- **`NavProjectionSystem` now extrapolates same-side, voxel by voxel**: the old "nearest walkable ring
+  search" returned the first free voxel, and both sides of a 1.5 m wall lie inside the search range, so
+  agents could be snapped to the far side. It now walks ≤ `MaxExitSteps` (3) voxels along the distance-
+  field gradient, requires every candidate voxel to be unoccupied, and stays in place when blocked;
+  the written position is re-verified.
+- A successful correction also **clears the velocity's normal component** (keeping the tangent) and
+  **writes `LocalToWorld.c3` in the same tick**, removing the per-frame "push into wall → snapped back →
+  push again" step and the one-frame render lag.
+- `ProjectionTickStats` gains an 8-argument constructor; the old 5-argument one is kept (new fields take
+  0 / mirror `projectedAgents`), so existing diagnostics scripts do not break.
+- Projection cost structure changes accordingly: the main path is ≤3 voxel tests per agent; the ring
+  search only supplies a direction when the distance-field gradient is zero. In steady state
+  `PenetratingAgents` should be 0 and projection is just the full scan.
+
+### Notes
+
+- Projects registering systems individually must place `NavWallConstraintSystem` after all
+  velocity writers and before integration; otherwise positions still enter walls and only post-hoc
+  projection pulls them back — the jitter case.
+- Behaviour is pinned by `NavWallMathTests` (velocity clipping / same-side extrapolation / no wall
+  crossing) and `NavProjectionRawTests` (bitset edges, distance field, scan order).
+
 ## [0.6.1] — Framework dependencies
 
 ### Changed
