@@ -11,8 +11,8 @@ namespace Ember.Navigation
     /// ORCA 避障系统：邻居查询 + 约束构建 + 线性规划，输出写回
     /// <see cref="LinearVelocity"/>。路径跟随只给期望速度，本系统决定实际速度。
     ///
-    /// 串行外壳负责：收拢稠密快照 → 建均匀网格 → 调度并行求解 → 写回列；
-    /// 自调度 Job 在 OnTick 内 Complete，满足框架「不允许跨 tick 挂起 Job」的硬约束。
+    /// 串行外壳负责：收拢稠密快照（顺手算包围盒）→ 调度建表 Job → 调度并行求解 → 写回列；
+    /// 两个 Job 的 handle 链在同一次 OnTick 内 Complete，满足框架「不允许跨 tick 挂起 Job」的硬约束。
     ///
     /// 注册在固定步长 ticker 上：ORCA 的时间视界预测要求稳定步长。
     /// 工作区用 <c>Allocator.Persistent</c> 的 <c>NativeArray</c>：
@@ -64,6 +64,7 @@ namespace Ember.Navigation
         private NativeArray<NavOrcaLine> m_Scratch;
 
         private int m_AgentCapacity;
+        private int m_CellCapacity;
         private int m_MaxNeighbors;
 
         protected override void DeclareAccess(AccessBuilder access) => access
@@ -111,7 +112,9 @@ namespace Ember.Navigation
             if (agentCount <= 0) return;
 
             EnsureCapacity(agentCount, config);
-            Gather(world, chunks, config);
+            // 距离场指针先解析：若此处抛异常，本 tick 还没有任何已调度的 Job 需要 Complete。
+            LoadObstacleField(world);
+            JobHandle gridBuild = Gather(chunks, config);
 
             var job = new NavAgentJob
             {
@@ -146,7 +149,9 @@ namespace Ember.Navigation
                 DistanceBits = m_DistanceBits,
                 MaxBakeRadius = m_MaxBakeRadius,
             };
-            job.Schedule(agentCount, BlockSize, default).Complete();
+            // 建表 Job 与求解 Job 在同一 tick 内完成：handle 依赖保证建表先于求解，
+            // 只在这里 Complete 一次，不跨 tick 挂起。
+            job.Schedule(agentCount, BlockSize, gridBuild).Complete();
 
             WriteBack(chunks);
         }
@@ -160,51 +165,70 @@ namespace Ember.Navigation
             return total;
         }
 
-        private void Gather(World world, ReadOnlyChunkList chunks, in NavConfig config)
+        /// <summary>
+        /// 收拢稠密快照；顺手在同一趟里算包围盒与最大半径（消除单独的包围盒扫描）。
+        /// 每 chunk 只取一次 <c>ChunkColumn&lt;T&gt;.UnsafePtr</c> 的 typed 裸指针
+        /// （构造步长 = sizeof(T)，行序与逐行 At(row) 一致），指针仅在本次 Gather
+        /// 与同 tick 的 Job 依赖链内有效，不做跨 tick 缓存。
+        /// </summary>
+        /// <returns>网格建表 Job 的 handle，交给 NavAgentJob 作依赖。</returns>
+        private unsafe JobHandle Gather(ReadOnlyChunkList chunks, in NavConfig config)
         {
             int cursor = 0;
             float maxRadius = 0f;
+            float3 min = new float3(float.MaxValue);
+            float3 max = new float3(float.MinValue);
+
+            // 工作区底层指针在循环前一次取址，逐行裸指针写，避开 NativeArray 每行边界检查；
+            // 仅本 tick 作用域（EnsureCapacity 已在本 tick 定版容量，期间无重分配）。
+            float3* positions = (float3*)m_Positions.GetUnsafePtr();
+            float3* velocities = (float3*)m_Velocities.GetUnsafePtr();
+            float3* preferred = (float3*)m_Preferred.GetUnsafePtr();
+            float* radii = (float*)m_Radii.GetUnsafePtr();
+            float* maxSpeeds = (float*)m_MaxSpeeds.GetUnsafePtr();
+            float* neighborDists = (float*)m_NeighborDists.GetUnsafePtr();
+            byte* modes = (byte*)m_Modes.GetUnsafePtr();
 
             for (int i = 0; i < chunks.Count; i++)
             {
                 Chunk chunk = chunks[i];
                 if (chunk.Count <= 0) continue;
 
-                var transforms = chunk.GetColumn<LocalTransform>();
-                var velocities = chunk.GetColumn<LinearVelocity>();
-                var agents = chunk.GetColumn<NavAgent>();
-                var desired = chunk.GetColumn<NavDesiredVelocity>();
+                LocalTransform* transforms = (LocalTransform*)chunk.GetColumn<LocalTransform>().UnsafePtr;
+                LinearVelocity* chunkVelocities = (LinearVelocity*)chunk.GetColumn<LinearVelocity>().UnsafePtr;
+                NavAgent* agents = (NavAgent*)chunk.GetColumn<NavAgent>().UnsafePtr;
+                NavDesiredVelocity* desired = (NavDesiredVelocity*)chunk.GetColumn<NavDesiredVelocity>().UnsafePtr;
+                int count = chunk.Count;
 
-                for (int row = 0; row < chunk.Count; row++)
+                for (int row = 0; row < count; row++)
                 {
-                    NavAgent agent = agents.At(row);
-                    m_Positions[cursor] = transforms.At(row).Position;
-                    m_Velocities[cursor] = velocities.At(row).Value;
-                    m_Preferred[cursor] = desired.At(row).Value;
-                    m_Radii[cursor] = agent.Radius;
-                    m_MaxSpeeds[cursor] = agent.MaxSpeed;
-                    m_NeighborDists[cursor] = agent.NeighborDist;
-                    m_Modes[cursor] = (byte)agent.Mode;
+                    NavAgent agent = agents[row];
+                    float3 position = transforms[row].Position;
+                    positions[cursor] = position;
+                    velocities[cursor] = chunkVelocities[row].Value;
+                    preferred[cursor] = desired[row].Value;
+                    radii[cursor] = agent.Radius;
+                    maxSpeeds[cursor] = agent.MaxSpeed;
+                    neighborDists[cursor] = agent.NeighborDist;
+                    modes[cursor] = (byte)agent.Mode;
                     cursor++;
 
                     maxRadius = math.max(maxRadius, agent.Radius);
+                    min = math.min(min, position);
+                    max = math.max(max, position);
                 }
             }
 
-            BuildNeighborGrid(cursor, maxRadius, config);
-            LoadObstacleField(world);
+            return BuildNeighborGrid(cursor, maxRadius, min, max, config);
         }
 
-        private unsafe void BuildNeighborGrid(int agentCount, float maxRadius, in NavConfig config)
+        /// <summary>
+        /// 求网格参数并调度建表 Job（Count/Scan/Scatter 在 Job 内执行，保序语义不变）。
+        /// NeighborCellSize &lt;= 0 时仍取 2 × 最大半径，默认语义与旧版一致。
+        /// </summary>
+        private JobHandle BuildNeighborGrid(int agentCount, float maxRadius,
+            float3 min, float3 max, in NavConfig config)
         {
-            float3 min = new(float.MaxValue);
-            float3 max = new(float.MinValue);
-            for (int i = 0; i < agentCount; i++)
-            {
-                min = math.min(min, m_Positions[i]);
-                max = math.max(max, m_Positions[i]);
-            }
-
             m_CellSize = config.NeighborCellSize > 0f
                 ? config.NeighborCellSize
                 : NavNeighborGrid.SuggestCellSize(maxRadius);
@@ -212,19 +236,26 @@ namespace Ember.Navigation
             m_GridOrigin = min;
             m_GridSize = NavNeighborGrid.ResolveGridSize(min, max, m_CellSize, config.Dimension);
 
-            int cellCount = NavNeighborGrid.CellCount(m_GridSize);
-            EnsureGridCapacity(cellCount, agentCount);
+            int cellCount = CheckedGridCellCount(m_GridSize);
+            EnsureGridCapacity(cellCount);
 
-            NavNeighborGrid.Build(m_GridSize, m_GridOrigin, m_CellSize, config.Dimension,
-                (float3*)m_Positions.GetUnsafePtr(),
-                agentCount,
-                (int*)m_CellIndices.GetUnsafePtr(),
-                (int*)m_CellCounts.GetUnsafePtr(),
-                (int*)m_CellStarts.GetUnsafePtr(),
-                (int*)m_CellCursors.GetUnsafePtr(),
-                (int*)m_BlockTotals.GetUnsafePtr(),
-                BlockSize,
-                (int*)m_SortedAgents.GetUnsafePtr());
+            var buildJob = new NavNeighborGridBuildJob
+            {
+                Positions = m_Positions,
+                CellIndices = m_CellIndices,
+                CellCounts = m_CellCounts,
+                CellStarts = m_CellStarts,
+                CellCursors = m_CellCursors,
+                BlockTotals = m_BlockTotals,
+                SortedAgents = m_SortedAgents,
+                GridSize = m_GridSize,
+                GridOrigin = m_GridOrigin,
+                CellSize = m_CellSize,
+                Dimension = config.Dimension,
+                AgentCount = agentCount,
+                BlockSize = BlockSize,
+            };
+            return buildJob.Schedule();
         }
 
         /// <summary>
@@ -249,27 +280,35 @@ namespace Ember.Navigation
                 : (long)world.GetBuffer<byte>(state.Distance).UnsafePtr;
         }
 
-        private void WriteBack(ReadOnlyChunkList chunks)
+        private unsafe void WriteBack(ReadOnlyChunkList chunks)
         {
             int cursor = 0;
+            // 与 Gather 同构：源快照循环前一次取址，目标列每 chunk 一次 typed 裸指针。
+            float3* newVelocities = (float3*)m_NewVelocities.GetUnsafePtr();
             for (int i = 0; i < chunks.Count; i++)
             {
                 Chunk chunk = chunks[i];
                 if (chunk.Count <= 0) continue;
 
-                var velocities = chunk.GetColumn<LinearVelocity>();
-                for (int row = 0; row < chunk.Count; row++)
-                    velocities.At(row) = new LinearVelocity(m_NewVelocities[cursor++]);
+                LinearVelocity* velocities = (LinearVelocity*)chunk.GetColumn<LinearVelocity>().UnsafePtr;
+                int count = chunk.Count;
+                for (int row = 0; row < count; row++)
+                    velocities[row] = new LinearVelocity(newVelocities[cursor++]);
             }
         }
 
         // ---- 容量 ----
 
+        /// <summary>
+        /// 代理侧容量：所有按代理下标寻址的数组（含 m_CellIndices —— 它按代理逐个写入，
+        /// 必须与 m_SortedAgents 同容量，跟 cell 分配解耦，格数不变代理增加也安全）。
+        /// 几何增长；long  intermediate 防 int 上溢回绕，超 int.MaxValue 直接抛出而非静默截断。
+        /// </summary>
         private void EnsureCapacity(int agentCount, in NavConfig config)
         {
             if (agentCount > m_AgentCapacity)
             {
-                m_AgentCapacity = math.max(agentCount, math.max(m_AgentCapacity * 2, 64));
+                m_AgentCapacity = GrowCapacity(m_AgentCapacity, agentCount, 64);
                 Reallocate(ref m_Positions, m_AgentCapacity);
                 Reallocate(ref m_Velocities, m_AgentCapacity);
                 Reallocate(ref m_Preferred, m_AgentCapacity);
@@ -280,30 +319,79 @@ namespace Ember.Navigation
                 Reallocate(ref m_Modes, m_AgentCapacity);
                 Reallocate(ref m_NeighborCounts, m_AgentCapacity);
                 Reallocate(ref m_SortedAgents, m_AgentCapacity);
+                Reallocate(ref m_CellIndices, m_AgentCapacity);
             }
 
             int maxNeighbors = math.max(1, config.MaxNeighbors);
+            long neighborCapacity = (long)m_AgentCapacity * maxNeighbors;
+            long lineCapacity = (long)m_AgentCapacity * (maxNeighbors + 1L);
             if (maxNeighbors == m_MaxNeighbors
                 && m_Lines.IsCreated
-                && m_Lines.Length >= m_AgentCapacity * (m_MaxNeighbors + 1))
+                && m_Lines.Length >= lineCapacity)
                 return;
 
+            // 先验证两对工作区长度，避免 line 过大时已经分配了 neighbor 缓冲区。
+            int checkedNeighborCapacity = CheckedLength(neighborCapacity);
+            int checkedLineCapacity = CheckedLength(lineCapacity);
             m_MaxNeighbors = maxNeighbors;
-            Reallocate(ref m_NeighborIndices, m_AgentCapacity * m_MaxNeighbors);
-            Reallocate(ref m_NeighborDistances, m_AgentCapacity * m_MaxNeighbors);
-            Reallocate(ref m_Lines, m_AgentCapacity * (m_MaxNeighbors + 1));
-            Reallocate(ref m_Scratch, m_AgentCapacity * (m_MaxNeighbors + 1));
+            Reallocate(ref m_NeighborIndices, checkedNeighborCapacity);
+            Reallocate(ref m_NeighborDistances, checkedNeighborCapacity);
+            Reallocate(ref m_Lines, checkedLineCapacity);
+            Reallocate(ref m_Scratch, checkedLineCapacity);
         }
 
-        private void EnsureGridCapacity(int cellCount, int agentCount)
+        /// <summary>
+        /// 格侧容量：几何增长消除包围盒微增（cellCount +1）导致的整体重分配。
+        /// 实际用量仍按 cellCount 循环，容量只影响分配次数；blockTotals 与格数组同容量基。
+        /// </summary>
+        private void EnsureGridCapacity(int cellCount)
         {
             if (m_CellCounts.IsCreated && m_CellCounts.Length >= cellCount) return;
 
-            Reallocate(ref m_CellIndices, agentCount);
-            Reallocate(ref m_CellCounts, cellCount);
-            Reallocate(ref m_CellStarts, cellCount);
-            Reallocate(ref m_CellCursors, cellCount);
-            Reallocate(ref m_BlockTotals, (cellCount + BlockSize - 1) / BlockSize + 1);
+            int cellCapacity = GrowCapacity(m_CellCapacity, cellCount, 64);
+            m_CellCapacity = cellCapacity;
+            Reallocate(ref m_CellCounts, cellCapacity);
+            Reallocate(ref m_CellStarts, cellCapacity);
+            Reallocate(ref m_CellCursors, cellCapacity);
+            Reallocate(ref m_BlockTotals, (int)(((long)cellCapacity + BlockSize - 1) / BlockSize + 1));
+        }
+
+        /// <summary>几何增长：max(需求, 旧容量×2, 下限)，long 运算防回绕。</summary>
+        internal static int GrowCapacity(int current, int needed, int minimum)
+        {
+            long grown = (long)current * 2;
+            if (grown < needed) grown = needed;
+            if (grown < minimum) grown = minimum;
+            return grown > int.MaxValue ? int.MaxValue : (int)grown;
+        }
+
+        internal static int CheckedLength(long length)
+        {
+            if (length < 0 || length > int.MaxValue)
+                throw new System.OverflowException(
+                    $"NavAgentSystem: workspace length {length} is negative or exceeds int.MaxValue.");
+            return (int)length;
+        }
+
+        /// <summary>
+        /// 网格格总数：逐轴校验为正，checked 逐步相乘防 int 回绕；
+        /// 上限为 int.MaxValue - (BlockSize - 1)，保证 BlockScan 的
+        /// BlockCount/BlockEnd 中 int + blockSize 偏移不回绕。
+        /// </summary>
+        internal static int CheckedGridCellCount(int3 gridSize)
+        {
+            if (gridSize.x <= 0 || gridSize.y <= 0 || gridSize.z <= 0)
+                throw new System.OverflowException(
+                    $"NavAgentSystem: grid dimensions ({gridSize.x}, {gridSize.y}, {gridSize.z}) must be positive.");
+
+            int cellCount = checked(gridSize.x * gridSize.y);
+            cellCount = checked(cellCount * gridSize.z);
+
+            int maxCellCount = int.MaxValue - (BlockSize - 1);
+            if (cellCount > maxCellCount)
+                throw new System.OverflowException(
+                    $"NavAgentSystem: grid cell count {cellCount} exceeds block-scan limit {maxCellCount}.");
+            return cellCount;
         }
 
         // ---- 字段 ----
