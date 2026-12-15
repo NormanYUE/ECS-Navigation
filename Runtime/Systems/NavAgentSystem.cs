@@ -188,6 +188,8 @@ namespace Ember.Navigation
         /// 每 chunk 只取一次 <c>ChunkColumn&lt;T&gt;.UnsafePtr</c> 的 typed 裸指针
         /// （构造步长 = sizeof(T)，行序与逐行 At(row) 一致），指针仅在本次 Gather
         /// 与同 tick 的 Job 依赖链内有效，不做跨 tick 缓存。
+        /// 逐行复制与 min/max 聚合放进无状态 <see cref="NavAgentSnapshot.GatherChunk"/>，
+        /// 由 Burst ILPP direct-call 在主线程同步执行，不新增 Job 调度或 Complete。
         /// </summary>
         /// <returns>网格建表 Job 的 handle，交给 NavAgentJob 作依赖。</returns>
         private unsafe JobHandle Gather(ReadOnlyChunkList chunks, in NavConfig config)
@@ -217,24 +219,23 @@ namespace Ember.Navigation
                 NavAgent* agents = (NavAgent*)chunk.GetColumn<NavAgent>().UnsafePtr;
                 NavDesiredVelocity* desired = (NavDesiredVelocity*)chunk.GetColumn<NavDesiredVelocity>().UnsafePtr;
                 int count = chunk.Count;
-
-                for (int row = 0; row < count; row++)
-                {
-                    NavAgent agent = agents[row];
-                    float3 position = transforms[row].Position;
-                    positions[cursor] = position;
-                    velocities[cursor] = chunkVelocities[row].Value;
-                    preferred[cursor] = desired[row].Value;
-                    radii[cursor] = agent.Radius;
-                    maxSpeeds[cursor] = agent.MaxSpeed;
-                    neighborDists[cursor] = agent.NeighborDist;
-                    modes[cursor] = (byte)agent.Mode;
-                    cursor++;
-
-                    maxRadius = math.max(maxRadius, agent.Radius);
-                    min = math.min(min, position);
-                    max = math.max(max, position);
-                }
+                NavAgentSnapshot.GatherChunk(
+                    transforms,
+                    chunkVelocities,
+                    agents,
+                    desired,
+                    count,
+                    positions + cursor,
+                    velocities + cursor,
+                    preferred + cursor,
+                    radii + cursor,
+                    maxSpeeds + cursor,
+                    neighborDists + cursor,
+                    modes + cursor,
+                    ref maxRadius,
+                    ref min,
+                    ref max);
+                cursor += count;
             }
 
             return BuildNeighborGrid(cursor, maxRadius, min, max, config);
@@ -340,8 +341,8 @@ namespace Ember.Navigation
 
                 LinearVelocity* velocities = (LinearVelocity*)chunk.GetColumn<LinearVelocity>().UnsafePtr;
                 int count = chunk.Count;
-                for (int row = 0; row < count; row++)
-                    velocities[row] = new LinearVelocity(newVelocities[cursor++]);
+                NavAgentSnapshot.WriteBackChunk(newVelocities + cursor, velocities, count);
+                cursor += count;
             }
         }
 
