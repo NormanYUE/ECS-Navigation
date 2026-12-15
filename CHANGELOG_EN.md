@@ -4,6 +4,17 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.7.5] — Row-compact neighbor scanning and snapshot gather/write-back
+
+### Changed
+
+- **Row-compact neighbor-grid scanning** (`NavNeighborGrid`): when the grid comes from the production `Build`/`Refresh` counting sort, consecutive cells in a row occupy a contiguous range in `SortedAgents`, so a whole row is scanned once from the first cell's start to the last cell's end instead of reading ranges cell by cell. Traversal order, candidate criteria, and equal-distance neighbor insertion order stay identical to the legacy per-cell contract. The public query signature is unchanged; externally hand-built grids still take the per-cell compatible path (`NavAgentJob.CompactGrid` defaults to 0). Scan-radius rounding and clamping now compare before casting, so very large neighbor distances no longer overflow the integer conversion.
+- **Snapshot gather and velocity write-back** (`NavAgentSnapshot`, `NavAgentSystem`): the main thread synchronously calls stateless Burst copy functions per chunk to gather positions, velocities, preferred velocities, radii, and other columns, folding the bounding box and max radius into the same pass; velocities are written back in batches per chunk. Results are bit-identical to the old row-by-row implementation.
+
+### Notes
+
+- Internal optimization with no new public API. ORCA math, wiring order, thresholds, and dependencies are unchanged; existing wiring needs no migration.
+
 ## [0.7.4] — Incremental neighbor-grid refresh and redundant ORCA solve skipping
 
 ### Changed

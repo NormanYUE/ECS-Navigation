@@ -4,6 +4,17 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.7.5] — 整行紧凑邻居扫描与快照收集回写
+
+### Changed
+
+- **邻居网格整行紧凑扫描**（`NavNeighborGrid`）：网格由生产 `Build`/`Refresh` 计数排序生成时，同一行连续格在 `SortedAgents` 中占据连续区间，整行从首格起点到末格终点一次扫描，不再逐格读取区间。遍历顺序、候选判据与等距邻居的插入顺序和旧逐格合同一致。公开查询签名不变；外部手工构造的网格仍走逐格兼容路径（`NavAgentJob.CompactGrid` 默认 0）。扫描半径的取整与夹取改为先比较后截断，超大邻居距离不再发生整型溢出。
+- **快照收集与速度回写**（`NavAgentSnapshot`、`NavAgentSystem`）：主线程按 chunk 同步调用无状态 Burst 复制函数，收集位置、速度、期望速度、半径等列，并在同一趟合并包围盒与最大半径；速度按 chunk 批量写回。结果与旧逐行实现位级一致。
+
+### Notes
+
+- 内部优化，无新增公共 API。ORCA 数学、接入顺序、阈值与依赖均不变，现有接入无须迁移。
+
 ## [0.7.4] — 邻居网格增量刷新与静止代理求解跳过
 
 ### Changed

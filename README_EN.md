@@ -60,6 +60,15 @@ and zero velocity is written back. When any condition changes, the original solv
 same tick. This is an internal optimization with no public API change, unchanged wiring order and
 default behavior, and no migration needed.
 
+Since 0.7.5, when the grid comes from the production counting sort, neighbor queries scan a whole row at
+once: consecutive cells in a row occupy a contiguous range, scanned from the first cell's start to the
+last cell's end. Traversal order and equal-distance neighbor ordering match the legacy per-cell contract.
+The public query signature is unchanged, and externally hand-built grids still take the per-cell
+compatible path. Snapshot gathering now calls stateless Burst copy functions synchronously per chunk on
+the main thread, folding the bounding box and max radius into the same pass; velocities are written back
+in batches per chunk. This is an internal optimization; ORCA math, wiring order, and thresholds are
+unchanged, and no migration is needed.
+
 The last system in `NavAvoidanceSystemGroup` is `NavWallConstraintSystem`: before integration it
 predicts `p + v·dt` and, when the destination is unwalkable, clears the velocity's normal component and
 keeps only the tangent, so positions are never written into a wall. The clipped tangent and axis-fallback
