@@ -158,6 +158,8 @@ namespace Ember.Navigation
                 ObstacleGrid = m_ObstacleGrid,
                 DistanceBits = m_DistanceBits,
                 MaxBakeRadius = m_MaxBakeRadius,
+                // 本系统的 BuildNeighborGrid 保证网格按紧凑布局构建，固定由本系统置 1。
+                CompactGrid = 1,
             };
             // 建表/刷新 Job 与求解 Job 在同一 tick 内完成：handle 依赖保证建表先于求解，
             // 只在这里 Complete 一次，不跨 tick 挂起。

@@ -55,6 +55,13 @@ namespace Ember.Navigation
         [ReadOnly] public NativeArray<int> CellCounts;
         [ReadOnly] public NativeArray<int> SortedAgents;
 
+        /// <summary>
+        /// 1 = 网格由生产 Build / 刷新生成，同一行连续格在 <see cref="SortedAgents"/> 中
+        /// 占据连续区间，允许整行一次遍历；0 = 外部手工构造的兼容分格（默认值），
+        /// 逐格按 CellStarts[cell] 与 CellCounts[cell] 读取。
+        /// </summary>
+        internal byte CompactGrid;
+
         // ---- 逐代理工作区（长度 = 代理数 × 容量）----
 
         // 跨元素读，见上方说明。
@@ -117,7 +124,8 @@ namespace Ember.Navigation
                 MaxRadius,
                 Dimension,
                 (int*)NeighborIndices.GetUnsafePtr() + neighborOffset,
-                (float*)NeighborDistances.GetUnsafePtr() + neighborOffset);
+                (float*)NeighborDistances.GetUnsafePtr() + neighborOffset,
+                CompactGrid != 0);
 
             NavOrcaLine* lines = (NavOrcaLine*)Lines.GetUnsafePtr() + lineOffset;
             int lineCount = 0;

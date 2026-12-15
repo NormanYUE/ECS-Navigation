@@ -217,6 +217,37 @@ namespace Ember.Navigation
             int* neighbors,
             float* neighborDistancesSq)
         {
+            return QueryNeighbors(gridSize, origin, cellSize, cellStarts, cellCounts, sortedAgents,
+                positions, radii, neighborDists, agentIndex, maxNeighbors, maxRadius, dimension,
+                neighbors, neighborDistancesSq, false);
+        }
+
+        /// <summary>
+        /// 邻居查询实现。<paramref name="compact"/> 为 true 表示 <paramref name="cellStarts"/> /
+        /// <paramref name="cellCounts"/> / <paramref name="sortedAgents"/> 来自生产 <see cref="Build"/>
+        /// （或 <see cref="Refresh"/>）的计数排序：同一行连续格在 sortedAgents 中占据连续区间，
+        /// 整行只从首格起点遍历到末格终点一次，不读取 cellStarts[cellCount] 哨兵。
+        /// 为 false 时保持公开旧契约，逐格按 cellStarts[cell] 与 cellCounts[cell] 读取，
+        /// 不假设 cellStarts 单调或整行连续。两个分支共用同一候选循环与距离插入顺序。
+        /// </summary>
+        internal static int QueryNeighbors(
+            int3 gridSize,
+            float3 origin,
+            float cellSize,
+            int* cellStarts,
+            int* cellCounts,
+            int* sortedAgents,
+            float3* positions,
+            float* radii,
+            float* neighborDists,
+            int agentIndex,
+            int maxNeighbors,
+            float maxRadius,
+            CollisionDimension dimension,
+            int* neighbors,
+            float* neighborDistancesSq,
+            bool compact)
+        {
             if (maxNeighbors <= 0 || cellSize <= 0f) return 0;
 
             float3 position = positions[agentIndex];
@@ -225,45 +256,100 @@ namespace Ember.Navigation
             float3 planeNormal = NavPlane.Normal(dimension);
 
             int3 center = CellOf(origin, cellSize, gridSize, position, dimension);
-            int reach = (int)math.ceil(math.max(neighborDist, radius + maxRadius) / cellSize);
-            int reachX = math.min(reach, gridSize.x);
-            int reachY = math.min(reach, gridSize.y);
-            int reachZ = math.min(reach, gridSize.z);
+            float reachValue = math.ceil(math.max(neighborDist, radius + maxRadius) / cellSize);
+            int maxAxis = math.max(gridSize.x, math.max(gridSize.y, gridSize.z));
+            int reach;
+            if (reachValue >= maxAxis) reach = maxAxis;
+            else if (!(reachValue >= -maxAxis)) reach = -maxAxis; // 含 NaN 与负向溢出，按空扫描处理
+            else reach = (int)reachValue;
+
+            ClipAxis(center.x, reach, gridSize.x, out int xMin, out int xMax);
+            ClipAxis(center.y, reach, gridSize.y, out int yMin, out int yMax);
+            ClipAxis(center.z, reach, gridSize.z, out int zMin, out int zMax);
 
             int found = 0;
-            for (int dz = -reachZ; dz <= reachZ; dz++)
+            if (compact)
             {
-                int z = center.z + dz;
-                if ((uint)z >= (uint)gridSize.z) continue;
-                for (int dy = -reachY; dy <= reachY; dy++)
+                for (int z = zMin; z <= zMax; z++)
                 {
-                    int y = center.y + dy;
-                    if ((uint)y >= (uint)gridSize.y) continue;
-                    for (int dx = -reachX; dx <= reachX; dx++)
+                    for (int y = yMin; y <= yMax; y++)
                     {
-                        int x = center.x + dx;
-                        if ((uint)x >= (uint)gridSize.x) continue;
-
-                        int cell = Index(gridSize, new int3(x, y, z));
-                        int start = cellStarts[cell];
-                        int end = start + cellCounts[cell];
-                        for (int slot = start; slot < end; slot++)
+                        int first = Index(gridSize, new int3(xMin, y, z));
+                        int last = Index(gridSize, new int3(xMax, y, z));
+                        int start = cellStarts[first];
+                        int end = cellStarts[last] + cellCounts[last];
+                        found = ScanRange(sortedAgents, positions, radii, position, neighborDist, radius,
+                            planeNormal, agentIndex, maxNeighbors, neighbors, neighborDistancesSq,
+                            found, start, end);
+                    }
+                }
+            }
+            else
+            {
+                for (int z = zMin; z <= zMax; z++)
+                {
+                    for (int y = yMin; y <= yMax; y++)
+                    {
+                        for (int x = xMin; x <= xMax; x++)
                         {
-                            int other = sortedAgents[slot];
-                            if (other == agentIndex) continue;
-
-                            float3 delta = NavPlane.Flatten(positions[other] - position, planeNormal);
-                            float distanceSq = math.lengthsq(delta);
-                            float threshold = math.max(neighborDist, radius + radii[other]);
-                            if (distanceSq >= threshold * threshold) continue;
-
-                            Insert(neighbors, neighborDistancesSq, ref found, maxNeighbors,
-                                other, distanceSq);
+                            int cell = Index(gridSize, new int3(x, y, z));
+                            int start = cellStarts[cell];
+                            int end = start + cellCounts[cell];
+                            found = ScanRange(sortedAgents, positions, radii, position, neighborDist, radius,
+                                planeNormal, agentIndex, maxNeighbors, neighbors, neighborDistancesSq,
+                                found, start, end);
                         }
                     }
                 }
             }
 
+            return found;
+        }
+
+        /// <summary>把单轴扫描范围裁到 [0, size-1]；负 Reach 保持空范围，且不溢出。</summary>
+        private static void ClipAxis(int center, int reach, int size, out int min, out int max)
+        {
+            if (reach < 0 || size <= 0)
+            {
+                min = 1;
+                max = 0;
+                return;
+            }
+
+            min = reach < center ? center - reach : 0;
+            int remaining = size - 1 - center;
+            max = center + (reach < remaining ? reach : remaining);
+        }
+
+        /// <summary>单段候选扫描：紧凑整行与旧式逐格分支共用，候选判据与插入顺序只此一份。</summary>
+        private static int ScanRange(
+            int* sortedAgents,
+            float3* positions,
+            float* radii,
+            float3 position,
+            float neighborDist,
+            float radius,
+            float3 planeNormal,
+            int agentIndex,
+            int maxNeighbors,
+            int* neighbors,
+            float* neighborDistancesSq,
+            int found,
+            int start,
+            int end)
+        {
+            for (int slot = start; slot < end; slot++)
+            {
+                int other = sortedAgents[slot];
+                if (other == agentIndex) continue;
+
+                float3 delta = NavPlane.Flatten(positions[other] - position, planeNormal);
+                float distanceSq = math.lengthsq(delta);
+                float threshold = math.max(neighborDist, radius + radii[other]);
+                if (distanceSq >= threshold * threshold) continue;
+
+                Insert(neighbors, neighborDistancesSq, ref found, maxNeighbors, other, distanceSq);
+            }
             return found;
         }
 
