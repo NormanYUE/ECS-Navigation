@@ -14,7 +14,7 @@ Add the dependency to your `manifest.json`:
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-Depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.12 and `com.ember.collision` 1.0.21.
+Depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.2.0 and `com.ember.collision` 1.1.0.
 
 > **Unity 2022 cannot pull this on Apple Silicon with CLT 27.0**: the UPM helper process is x86_64 while
 > the new CLT ships an arm64-only `libxcrun`. Install a forwarding shim or move to Unity 6.
@@ -44,6 +44,12 @@ manager.GetTicker(fixedIdx).Register<MotionSystemGroup>();        // integration
 
 ORCA's time-horizon prediction needs a stable step, so the avoidance chain runs on the fixed ticker.
 Integration uses `Ember.Core`'s `MotionSystemGroup`; skip it if your project already has its own.
+
+When all three packages (Ember.Core / Ember.Collision / Ember.Navigation) are used together, the recommended
+cross-package pipeline order outside the Navigation groups is
+`MotionSystemGroup` → `TransformSystemGroup` → `CollisionSystemGroup` (its gather job generates `BoundingVolume`) →
+`SpatialSystemGroup` → `PresentationSystemGroup`; the Navigation system groups still wire onto their tickers
+as described above.
 
 Since 0.7.3, neighbor-grid construction runs as a single order-preserving Burst job, avoidance solving
 runs in parallel after it, and projection detects and corrects agents in parallel per chunk. The ticker

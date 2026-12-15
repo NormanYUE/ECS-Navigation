@@ -4,6 +4,17 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.7.7] — 依赖更新
+
+### Changed
+
+- 依赖更新为 `com.ember.core` 2.2.0 与 `com.ember.collision` 1.1.0；`com.ember.ecs` 仍为 1.17.0。**本包源码未变** —— 提升版本只为让依赖链上的精确版本一致：UPM 按精确版本解析，上游包移动后本包必须跟随。
+
+### Notes
+
+- 无 API 变化、无行为变化（Navigation 自身运行时代码零改动），现有接入无须迁移。
+- 本版本未做性能跑分，不附任何估算数字。
+
 ## [0.7.6] — 依赖更新
 
 ### Changed

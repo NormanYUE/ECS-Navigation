@@ -4,6 +4,17 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.7.7] — Dependency updates
+
+### Changed
+
+- Update dependencies to `com.ember.core` 2.2.0 and `com.ember.collision` 1.1.0; `com.ember.ecs` remains 1.17.0. **No changes to this package's source code** — the bump only keeps exact versions consistent across the dependency chain: UPM resolves by exact version, so this package must follow when upstream moves.
+
+### Notes
+
+- No API changes, no behavioural changes (zero changes to Navigation's own runtime code); existing integrations need no migration.
+- No performance benchmarks were run for this version; no estimated numbers are claimed.
+
 ## [0.7.6] — Dependency updates
 
 ### Changed

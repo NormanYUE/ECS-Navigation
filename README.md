@@ -14,7 +14,7 @@ Ember ECS 框架的导航包：导航网格烘焙、分层寻路与双层 ORCA �
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.1.12、`com.ember.collision` 1.0.21。
+依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.2.0、`com.ember.collision` 1.1.0。
 
 > **Unity 2022 在 Apple Silicon + CLT 27.0 上拉不下来**：UPM 辅助进程是 x86_64，
 > 而新 CLT 的 `libxcrun` 只剩 arm64。装转发脚本或改用 Unity 6，详见仓库 issue。
@@ -43,6 +43,10 @@ manager.GetTicker(fixedIdx).Register<MotionSystemGroup>();        // 积分，�
 
 ORCA 的时间视界预测要求稳定步长，所以避障链跑定步长。积分用 `Ember.Core` 的
 `MotionSystemGroup`；业务已有自己的积分系统时不注册它，自行接管即可。
+
+三包组合（Ember.Core / Ember.Collision / Ember.Navigation）时，除导航系统组外，跨包管线的推荐顺序为
+`MotionSystemGroup` → `TransformSystemGroup` → `CollisionSystemGroup`（采集 Job 生成 `BoundingVolume`）→
+`SpatialSystemGroup` → `PresentationSystemGroup`；导航系统组仍按本节顺序接入各自 Ticker。
 
 0.7.3 起，邻居网格由单个保序 Burst 作业建表，避让求解在它之后并行执行；投影也按 chunk 分块
 并行检测与纠正。上面的 ticker 接入顺序没有变化 —— 投影仍必须注册在积分之后。
