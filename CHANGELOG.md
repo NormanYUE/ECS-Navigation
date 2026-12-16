@@ -4,6 +4,16 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.8.1] — 2026-12-16 — 同步依赖版本
+
+### Changed
+
+- 同步精确依赖为 `com.ember.core` 2.3.1、`com.ember.collision` 1.2.1；`com.ember.ecs` 保持 1.17.0。本版本仅同步依赖，导航运行时、公开 API 与默认行为不变。
+
+### Notes
+
+- 上游性能注意事项：生命周期事件按 Tick 只读消费且不得释放或跨 Tick 缓存（Core）；接触索引单实例持有、按需 `Rebuild`、用后 `Dispose` 且查询输出由调用方释放（Collision）。
+
 ## [0.8.0] — 2026-12-16 — 平滑抵达与期望速度平滑
 
 ### Added

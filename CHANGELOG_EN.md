@@ -4,6 +4,16 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.8.1] — 2026-12-16 — Dependency version alignment
+
+### Changed
+
+- Align exact dependencies to `com.ember.core` 2.3.1 and `com.ember.collision` 1.2.1; `com.ember.ecs` remains 1.17.0. This release only synchronizes dependencies; Navigation runtime, public API and default behavior are unchanged.
+
+### Notes
+
+- Upstream performance notes: consume lifetime events read-only per tick without disposing or caching across ticks (Core); hold the contact index as a single instance, `Rebuild` as needed, `Dispose` when done, and dispose query outputs from the caller (Collision).
+
 ## [0.8.0] — 2026-12-16 — Smooth arrival and desired-velocity smoothing
 
 ### Added

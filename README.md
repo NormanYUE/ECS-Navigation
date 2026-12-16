@@ -14,7 +14,9 @@ Ember ECS 框架的导航包：导航网格烘焙、分层寻路与双层 ORCA �
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.3.0、`com.ember.collision` 1.2.0。
+依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.3.1、`com.ember.collision` 1.2.1。
+
+> **依赖与性能注意（0.8.1）**：本版仅同步 `com.ember.core` 2.3.1 与 `com.ember.collision` 1.2.1，导航运行时行为不变。上游性能修订中，生命周期事件须在所属 Ticker 执行后只读消费，不得跨 Tick 缓存或释放；接触索引由调用方单实例持有，每帧按需 `Rebuild`、用后 `Dispose`，并释放查询输出容器。
 
 > **Unity 2022 在 Apple Silicon + CLT 27.0 上拉不下来**：UPM 辅助进程是 x86_64，
 > 而新 CLT 的 `libxcrun` 只剩 arm64。装转发脚本或改用 Unity 6，详见仓库 issue。
