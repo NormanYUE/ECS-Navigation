@@ -14,7 +14,7 @@ Add the dependency to your `manifest.json`:
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-Depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.2.0 and `com.ember.collision` 1.1.0.
+Depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.3.0 and `com.ember.collision` 1.2.0.
 
 > **Unity 2022 cannot pull this on Apple Silicon with CLT 27.0**: the UPM helper process is x86_64 while
 > the new CLT ships an arm64-only `libxcrun`. Install a forwarding shim or move to Unity 6.
@@ -111,6 +111,70 @@ per agent (the earlier 10k-unit baseline was 2.1 ms, 2.4 ms peak, including the 
 historical data only). Without projection there is no fallback for cases the velocity constraint cannot
 cover; if you disable it, document that decision.
 
+## Smooth arrival and desired-velocity smoothing (0.8.0, off by default)
+
+Both configs are opt-in; when disabled the previous behaviour is unchanged. Enable them on the `NavConfig` singleton:
+
+```csharp
+Entity configOwner = world.GetOrCreateSingleton<NavConfig>();
+NavConfig config = world.GetComponent<NavConfig>(configOwner);
+
+config.Arrival = NavArrivalConfig.Default;
+config.Arrival.Enabled = true;
+config.VelocitySmoothing = NavVelocityConfig.Default;
+config.VelocitySmoothing.Enabled = true;
+
+world.SetComponent(configOwner, config);
+```
+
+### Smooth arrival (`NavArrivalConfig`)
+
+When enabled, the slowdown band and stop hysteresis apply only to the path's **final waypoint**;
+intermediate waypoints still advance using `NavConfig.ArriveRadius`, while the final arrival test uses
+`StopRadius`. All distance fields are in metres:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `StopRadius` | 0.35 | At or within this distance from the goal, desired velocity becomes zero and the agent is marked stopped |
+| `ResumeRadius` | 0.7 | Once stopped, movement resumes only after distance exceeds this value (hysteresis with `StopRadius`) |
+| `SlowdownRadius` | 2.0 | At or beyond this distance speed is full; between `StopRadius` and `SlowdownRadius` speed scales linearly |
+| `TeleportDistance` | 2.0 | A per-tick displacement above `max(TeleportDistance, 4 × MaxSpeed × dt + 0.001)` counts as a teleport |
+
+After resuming, speed uses the same `StopRadius`–`SlowdownRadius` scaling. Radii are sanitized to finite
+non-negative values with `StopRadius <= ResumeRadius <= SlowdownRadius` enforced before use. With the
+config disabled, the original goal-arrival logic runs unchanged.
+
+### Desired-velocity smoothing (`NavVelocityConfig`)
+
+When enabled, `NavAgentSystem` smooths each agent's desired velocity while gathering snapshots, **before**
+neighbor-grid construction and the ORCA avoidance solve:
+
+`alpha = 1 - exp(-dt / SmoothingTime)` (`SmoothingTime` in seconds, default `0.1`; `<= 0` or non-finite falls back to passthrough)
+
+- The first sample (uninitialized history) adopts the target immediately; output is clamped to the agent's
+  `MaxSpeed`, so it never exceeds the speed limit.
+- A near-zero target or `MaxSpeed <= 0` outputs zero and clears the history immediately, preventing residual
+  creep after stopping.
+- Smoothing only changes the desired velocity fed to ORCA; the actual `LinearVelocity` is still decided by
+  avoidance, wall constraints and integration.
+
+### State resets and limits
+
+- Per-entity state lives in `NavPathState.Arrival` and `NavDesiredVelocity.VelocityState`; there is no static state.
+- `NavSteeringSystem` resets arrival hysteresis (`Stopped = false`) and desired-velocity smoothing history
+  on first path acquisition, when the target signature (final waypoint position + waypoint count) changes,
+  or when a teleport is detected; `Stopped` is also cleared when not on the final waypoint. With
+  `VelocitySmoothing` disabled, path-agent write-back clears smoothing history. For manual resets use
+  `NavArrivalMath.Reset` / `NavVelocityMath.Reset`.
+- Automatic resets and goal slowdown only cover agents with a non-empty path followed by
+  `NavSteeringSystem`; agents writing `NavDesiredVelocity` directly still pass through `NavAgentSystem`
+  smoothing, but do not get target/teleport auto-resets and must manage state themselves.
+- Arrival stop zeros the desired velocity rather than skipping downstream systems; ORCA and wall constraints
+  still run, so the pre-integration actual velocity may still be changed by avoidance or constraints.
+- The target signature includes only the final waypoint position and waypoint count: replanning to the same
+  goal with the same waypoint count may not trigger an automatic reset (unless detected as a teleport). Call
+  `Reset` explicitly when precise control is needed.
+
 ## Baking
 
 **Offline**: the editor window `Ember/Navigation/烘焙窗口`. Baking runs in Play mode — the colliders live
@@ -186,7 +250,9 @@ if (world.TryGetNavWorld(out var nav) && nav.IsReady)
 | `MaxNeighbors` | Maximum neighbours per agent in ORCA |
 | `FlowFieldCacheSize` / `FlowFieldPopBudget` | Flow-field cache slots and per-frame pop budget |
 | `FlowClearanceRadius` | Clearance radius (m) for building / querying flow fields. 0 = occupancy only (default); set the agent radius to match `IsWalkable` |
-| `ArriveRadius` / `LookAheadDistance` | Path-following arrival radius and look-ahead distance |
+| `ArriveRadius` / `LookAheadDistance` | Path-following arrival radius and look-ahead distance (m) |
+| `Arrival` | Smooth-arrival config (`NavArrivalConfig`, off by default); see “Smooth arrival and desired-velocity smoothing” |
+| `VelocitySmoothing` | Desired-velocity smoothing config (`NavVelocityConfig`, off by default); see the same section |
 
 ## Known limits
 

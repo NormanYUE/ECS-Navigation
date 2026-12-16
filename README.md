@@ -14,7 +14,7 @@ Ember ECS 框架的导航包：导航网格烘焙、分层寻路与双层 ORCA �
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.2.0、`com.ember.collision` 1.1.0。
+依赖 `com.ember.ecs` 1.17.0、`com.ember.core` 2.3.0、`com.ember.collision` 1.2.0。
 
 > **Unity 2022 在 Apple Silicon + CLT 27.0 上拉不下来**：UPM 辅助进程是 x86_64，
 > 而新 CLT 的 `libxcrun` 只剩 arm64。装转发脚本或改用 Unity 6，详见仓库 issue。
@@ -87,6 +87,62 @@ manager.GetTicker(fixedIdx).Register<NavProjectionGroup>();   // 必须在积分
 **代价**：稳态下穿透应为 0，投影只剩每代理一次体素判定的全量扫描（10k 单位此前基线为 2.1 ms，
 峰值 2.4 ms，含旧纠正路径，仅作历史数据）。不注册投影时，速度约束管不到的情形没有兜底；
 真关掉时请把这条写进你自己的文档。
+
+## 平滑抵达与期望速度平滑（0.8.0，默认关闭）
+
+两项配置都是 opt-in，默认关闭时保持旧行为。在 `NavConfig` 单例上开启：
+
+```csharp
+Entity configOwner = world.GetOrCreateSingleton<NavConfig>();
+NavConfig config = world.GetComponent<NavConfig>(configOwner);
+
+config.Arrival = NavArrivalConfig.Default;
+config.Arrival.Enabled = true;
+config.VelocitySmoothing = NavVelocityConfig.Default;
+config.VelocitySmoothing.Enabled = true;
+
+world.SetComponent(configOwner, config);
+```
+
+### 平滑抵达（`NavArrivalConfig`）
+
+启用后，减速带与停止迟滞只作用于路径的**最后一个航点**；中间航点仍按 `NavConfig.ArriveRadius`
+推进，终点判定半径改用 `StopRadius`。所有距离字段单位为米：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `StopRadius` | 0.35 | 距终点 ≤ 该值即把期望速度置零并标记停止 |
+| `ResumeRadius` | 0.7 | 停止后，距终点 > 该值才恢复运动（与 `StopRadius` 组成迟滞） |
+| `SlowdownRadius` | 2.0 | 距终点 ≥ 该值为满速；`StopRadius`–`SlowdownRadius` 间按距离线性缩放速度 |
+| `TeleportDistance` | 2.0 | 单 tick 位移超过 `max(TeleportDistance, 4 × MaxSpeed × dt + 0.001)` 判为传送 |
+
+恢复后速度按同一 `StopRadius`–`SlowdownRadius` 区间缩放。半径在计算前会规整为有限非负值，并强制
+`StopRadius <= ResumeRadius <= SlowdownRadius`。配置关闭时完全走原有终点到达逻辑。
+
+### 期望速度平滑（`NavVelocityConfig`）
+
+启用后在 `NavAgentSystem` 收集快照时、邻居网格建表与 ORCA 避障求解**之前**，对每代理的期望速度
+做指数平滑：
+
+`alpha = 1 - exp(-dt / SmoothingTime)`（`SmoothingTime` 单位秒，默认 `0.1`；`<= 0` 或非有限值退化为直通）
+
+- 首次采样（历史尚未初始化）直接取目标；输出按代理 `MaxSpeed` 截断，不会超过速度上限。
+- 目标近似为零或 `MaxSpeed <= 0` 时立即输出零并清空历史，避免停止后残留爬动。
+- 平滑只改变送入 ORCA 的期望速度；实际 `LinearVelocity` 仍由避障、墙体约束与积分决定。
+
+### 状态重置与限制
+
+- 状态按实体存放在 `NavPathState.Arrival` 与 `NavDesiredVelocity.VelocityState`，无静态状态。
+- `NavSteeringSystem` 在首次取得路径、终点签名（终点位置 + 航点数）变化或检测到传送时，重置抵达
+  迟滞（`Stopped = false`）和期望速度平滑历史；离开最后航点阶段时也会清 `Stopped`。关闭
+  `VelocitySmoothing` 时在路径代理写回时清空平滑历史。需手动重置时用 `NavArrivalMath.Reset` /
+  `NavVelocityMath.Reset`。
+- 自动重置与终点减速只覆盖 `NavSteeringSystem` 跟随非空路径的代理；直接写 `NavDesiredVelocity`
+  的代理仍会经过 `NavAgentSystem` 平滑，但不会触发上述目标/传送自动重置，需要自行管理状态。
+- 平滑抵达的停止是令期望速度为零，不是跳过下游系统；ORCA、墙体约束仍在运行，积分前实际速度
+  仍可能被避障或约束改变。
+- 终点签名只含终点位置与航点数：重新寻路得到同终点、同航点数时可能不会触发自动重置（除非被
+  判为传送）。若需要精确控制，请手动调用 `Reset`。
 
 ## 烘焙
 
@@ -162,7 +218,9 @@ if (world.TryGetNavWorld(out var nav) && nav.IsReady)
 | `MaxNeighbors` | 每代理参与 ORCA 的最大邻居数 |
 | `FlowFieldCacheSize` / `FlowFieldPopBudget` | 流场缓存槽位数与每帧总弹出预算 |
 | `FlowClearanceRadius` | 流场建场 / 查询的净空半径（米）。0 = 只看占据（默认）；设成代理半径才与 `IsWalkable` 同口径 |
-| `ArriveRadius` / `LookAheadDistance` | 路径跟随的到达半径与前瞻距离 |
+| `ArriveRadius` / `LookAheadDistance` | 路径跟随的到达半径与前瞻距离（米） |
+| `Arrival` | 平滑抵达配置（`NavArrivalConfig`，默认关闭）；见「平滑抵达与期望速度平滑」 |
+| `VelocitySmoothing` | 期望速度平滑配置（`NavVelocityConfig`，默认关闭）；见同名章节 |
 
 ## 已知边界
 

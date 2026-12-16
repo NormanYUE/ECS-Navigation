@@ -4,6 +4,23 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.8.0] — 2026-12-16 — Smooth arrival and desired-velocity smoothing
+
+### Added
+
+- **Smooth arrival** (`NavArrivalConfig` / `NavArrivalMath`): off by default (`Enabled = false`). When enabled it applies only to the final waypoint: entering `StopRadius` (default 0.35 m) zeros desired velocity and marks the agent stopped; after stopping, motion resumes only beyond `ResumeRadius` (default 0.7 m); between `StopRadius` and `SlowdownRadius` (default 2.0 m) speed scales linearly. `TeleportDistance` (default 2 m) is combined with `4 × MaxSpeed × dt + 0.001` to detect teleports and reset state. Intermediate waypoints still use `NavConfig.ArriveRadius`.
+- **Desired-velocity smoothing** (`NavVelocityConfig` / `NavVelocityMath`): off by default (`Enabled = false`). When enabled, `NavAgentSystem` smooths desired velocity while gathering snapshots, before ORCA avoidance, using `1 - exp(-dt / SmoothingTime)` (`SmoothingTime` in seconds, default `0.1`); output is clamped to the agent's `MaxSpeed`, and a zero target clears history immediately. Smoothing applies to desired velocity and does not change the semantics of post-avoidance actual velocity.
+- **Per-entity state and resets** (`NavPathState.Arrival` / `NavDesiredVelocity.VelocityState`): arrival hysteresis and smoothing history reset on first path acquisition, target-signature (final waypoint position + waypoint count) change, or detected teleport; with smoothing disabled, path-agent write-back clears smoothing history. `NavArrivalMath.Reset` / `NavVelocityMath.Reset` are available for explicit resets in custom code.
+- **`NavPathFollower.Step` overload**: adds a separate final-waypoint arrival radius; intermediate waypoint behaviour is unchanged.
+
+### Changed
+
+- Update dependencies to `com.ember.core` 2.3.0 and `com.ember.collision` 1.2.0; `com.ember.ecs` remains 1.17.0.
+
+### Notes
+
+- Both new configs are opt-in and preserve previous behaviour when disabled; they apply only to agents in the `NavSteeringSystem` / `NavAgentSystem` pipeline. No performance benchmarks were run for this version, and no performance or sample-validation data is claimed.
+
 ## [0.7.7] — Dependency updates
 
 ### Changed

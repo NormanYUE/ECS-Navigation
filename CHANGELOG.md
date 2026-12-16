@@ -4,6 +4,23 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.8.0] — 2026-12-16 — 平滑抵达与期望速度平滑
+
+### Added
+
+- **平滑抵达**（`NavArrivalConfig` / `NavArrivalMath`）：默认关闭（`Enabled = false`）。启用后只对路径终点生效：进入 `StopRadius`（默认 0.35 米）时期望速度归零并停止，停止后超过 `ResumeRadius`（默认 0.7 米）才恢复；`StopRadius`–`SlowdownRadius`（默认 2.0 米）之间线性降速。`TeleportDistance`（默认 2 米）与 `4 × MaxSpeed × dt + 0.001` 取大者判定传送并重置状态。中间航点仍按 `NavConfig.ArriveRadius` 推进。
+- **期望速度平滑**（`NavVelocityConfig` / `NavVelocityMath`）：默认关闭（`Enabled = false`）。启用后在 `NavAgentSystem` 收集快照、ORCA 避障前按 `1 - exp(-dt / SmoothingTime)` 指数平滑期望速度，`SmoothingTime` 单位秒、默认 `0.1`；输出限制在代理 `MaxSpeed` 内，零目标立即清零历史。平滑作用于期望速度，不改变避障后的实际速度语义。
+- **每实体状态与重置**（`NavPathState.Arrival` / `NavDesiredVelocity.VelocityState`）：首次取得路径、终点签名（终点位置 + 航点数）变化或检测到传送时重置抵达迟滞与平滑历史；关闭平滑时在路径代理写回时清空平滑历史。提供 `NavArrivalMath.Reset` / `NavVelocityMath.Reset` 供自定义代码显式重置。
+- **`NavPathFollower.Step` 重载**：新增独立终点到达半径参数，中间航点行为不变。
+
+### Changed
+
+- 依赖更新为 `com.ember.core` 2.3.0、`com.ember.collision` 1.2.0；`com.ember.ecs` 保持 1.17.0。
+
+### Notes
+
+- 两项新配置均为 opt-in，默认关闭时保持旧行为；仅作用于 `NavSteeringSystem` / `NavAgentSystem` 管线中的代理。本版本未做性能跑分，不附性能或样例验证数据。
+
 ## [0.7.7] — 依赖更新
 
 ### Changed
