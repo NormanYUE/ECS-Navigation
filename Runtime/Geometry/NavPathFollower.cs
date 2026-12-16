@@ -40,6 +40,25 @@ namespace Ember.Navigation
             ref int currentIndex,
             out float3 desiredVelocity)
         {
+            return Step(waypoints, waypointCount, position, speed, arriveRadius, arriveRadius,
+                lookAheadDistance, ref currentIndex, out desiredVelocity);
+        }
+
+        /// <summary>
+        /// 平滑抵达重载：中间航点仍按 <paramref name="arriveRadius"/> 推进，
+        /// 仅最后一个航点使用 <paramref name="finalArriveRadius"/> 判定完成。
+        /// </summary>
+        public static bool Step(
+            float3* waypoints,
+            int waypointCount,
+            float3 position,
+            float speed,
+            float arriveRadius,
+            float finalArriveRadius,
+            float lookAheadDistance,
+            ref int currentIndex,
+            out float3 desiredVelocity)
+        {
             desiredVelocity = float3.zero;
 
             if (waypointCount <= 0 || waypoints == null) return false;
@@ -47,6 +66,7 @@ namespace Ember.Navigation
             if (currentIndex >= waypointCount) currentIndex = waypointCount - 1;
 
             float arriveRadiusSq = arriveRadius * arriveRadius;
+            float finalArriveRadiusSq = finalArriveRadius * finalArriveRadius;
 
             // 逐点推进。两条判据缺一不可：
             // ① 进入到达半径 —— 正常抵达；
@@ -71,7 +91,10 @@ namespace Ember.Navigation
                 break;
             }
 
-            if (math.distancesq(position, waypoints[currentIndex]) <= arriveRadiusSq)
+            float reachedRadiusSq = currentIndex == waypointCount - 1
+                ? finalArriveRadiusSq
+                : arriveRadiusSq;
+            if (math.distancesq(position, waypoints[currentIndex]) <= reachedRadiusSq)
                 return currentIndex < waypointCount - 1;
 
             if (speed <= 0f) return true;

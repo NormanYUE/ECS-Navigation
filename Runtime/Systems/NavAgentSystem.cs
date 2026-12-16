@@ -71,7 +71,7 @@ namespace Ember.Navigation
             .Read<LocalTransform>()
             .Write<LinearVelocity>()
             .Read<NavAgent>()
-            .Read<NavDesiredVelocity>()
+            .Write<NavDesiredVelocity>()
             .Read<NavConfig>()
             .Read<NavWorld>()
             .Read<Static>()
@@ -124,7 +124,7 @@ namespace Ember.Navigation
             EnsureCapacity(agentCount, config);
             // 距离场指针先解析：若此处抛异常，本 tick 还没有任何已调度的 Job 需要 Complete。
             LoadObstacleField(world);
-            JobHandle gridBuild = Gather(chunks, config);
+            JobHandle gridBuild = Gather(chunks, config, ctx.DeltaTime);
 
             var job = new NavAgentJob
             {
@@ -192,7 +192,7 @@ namespace Ember.Navigation
         /// 由 Burst ILPP direct-call 在主线程同步执行，不新增 Job 调度或 Complete。
         /// </summary>
         /// <returns>网格建表 Job 的 handle，交给 NavAgentJob 作依赖。</returns>
-        private unsafe JobHandle Gather(ReadOnlyChunkList chunks, in NavConfig config)
+        private unsafe JobHandle Gather(ReadOnlyChunkList chunks, in NavConfig config, float deltaTime)
         {
             int cursor = 0;
             float maxRadius = 0f;
@@ -208,6 +208,7 @@ namespace Ember.Navigation
             float* maxSpeeds = (float*)m_MaxSpeeds.GetUnsafePtr();
             float* neighborDists = (float*)m_NeighborDists.GetUnsafePtr();
             byte* modes = (byte*)m_Modes.GetUnsafePtr();
+            NavVelocityConfig velocityConfig = config.VelocitySmoothing;
 
             for (int i = 0; i < chunks.Count; i++)
             {
@@ -235,6 +236,22 @@ namespace Ember.Navigation
                     ref maxRadius,
                     ref min,
                     ref max);
+
+                if (velocityConfig.Enabled)
+                {
+                    for (int row = 0; row < count; row++)
+                    {
+                        int agentIndex = cursor + row;
+                        NavDesiredVelocity state = desired[row];
+                        preferred[agentIndex] = NavVelocityMath.Smooth(
+                            preferred[agentIndex],
+                            deltaTime,
+                            in velocityConfig,
+                            maxSpeeds[agentIndex],
+                            ref state.VelocityState);
+                        desired[row] = state;
+                    }
+                }
                 cursor += count;
             }
 

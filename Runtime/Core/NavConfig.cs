@@ -70,6 +70,12 @@ namespace Ember.Navigation
         /// <summary>新代理默认最大速度。</summary>
         public float DefaultMaxSpeed;
 
+        /// <summary>平滑抵达配置（opt-in，默认关闭，关闭时旧行为逐位不变）。</summary>
+        public NavArrivalConfig Arrival;
+
+        /// <summary>期望速度平滑配置（opt-in，默认关闭，关闭时旧行为逐位不变）。</summary>
+        public NavVelocityConfig VelocitySmoothing;
+
         // ---- 预留：碰撞求解器（Ember.Collision P4）参数，注册前不参与计算 ----
 
         /// <summary>【预留】顺序冲量迭代次数。</summary>
@@ -105,6 +111,8 @@ namespace Ember.Navigation
             LookAheadDistance = 1f,
             DefaultRadius = 0.5f,
             DefaultMaxSpeed = 3f,
+            Arrival = NavArrivalConfig.Default,
+            VelocitySmoothing = NavVelocityConfig.Default,
             SolverIterations = 8,
             SolverSlop = 0.005f,
             SolverCorrectionPercent = 0.8f,
