@@ -16,6 +16,13 @@ namespace Ember.Navigation
         /// <summary>期望速度（米/秒）。</summary>
         public float3 Value;
 
-        public NavDesiredVelocity(float3 value) => Value = value;
+        /// <summary>每实体期望速度平滑历史（opt-in；默认未启用时保持零值）。</summary>
+        public NavVelocityState VelocityState;
+
+        public NavDesiredVelocity(float3 value)
+        {
+            Value = value;
+            VelocityState = default;
+        }
     }
 }

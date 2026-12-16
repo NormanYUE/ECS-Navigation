@@ -4,6 +4,166 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.8.1] — 2026-12-16 — Dependency version alignment
+
+### Changed
+
+- Align exact dependencies to `com.ember.core` 2.3.1 and `com.ember.collision` 1.2.1; `com.ember.ecs` remains 1.17.0. This release only synchronizes dependencies; Navigation runtime, public API and default behavior are unchanged.
+
+### Notes
+
+- Upstream performance notes: consume lifetime events read-only per tick without disposing or caching across ticks (Core); hold the contact index as a single instance, `Rebuild` as needed, `Dispose` when done, and dispose query outputs from the caller (Collision).
+
+## [0.8.0] — 2026-12-16 — Smooth arrival and desired-velocity smoothing
+
+### Added
+
+- **Smooth arrival** (`NavArrivalConfig` / `NavArrivalMath`): off by default (`Enabled = false`). When enabled it applies only to the final waypoint: entering `StopRadius` (default 0.35 m) zeros desired velocity and marks the agent stopped; after stopping, motion resumes only beyond `ResumeRadius` (default 0.7 m); between `StopRadius` and `SlowdownRadius` (default 2.0 m) speed scales linearly. `TeleportDistance` (default 2 m) is combined with `4 × MaxSpeed × dt + 0.001` to detect teleports and reset state. Intermediate waypoints still use `NavConfig.ArriveRadius`.
+- **Desired-velocity smoothing** (`NavVelocityConfig` / `NavVelocityMath`): off by default (`Enabled = false`). When enabled, `NavAgentSystem` smooths desired velocity while gathering snapshots, before ORCA avoidance, using `1 - exp(-dt / SmoothingTime)` (`SmoothingTime` in seconds, default `0.1`); output is clamped to the agent's `MaxSpeed`, and a zero target clears history immediately. Smoothing applies to desired velocity and does not change the semantics of post-avoidance actual velocity.
+- **Per-entity state and resets** (`NavPathState.Arrival` / `NavDesiredVelocity.VelocityState`): arrival hysteresis and smoothing history reset on first path acquisition, target-signature (final waypoint position + waypoint count) change, or detected teleport; with smoothing disabled, path-agent write-back clears smoothing history. `NavArrivalMath.Reset` / `NavVelocityMath.Reset` are available for explicit resets in custom code.
+- **`NavPathFollower.Step` overload**: adds a separate final-waypoint arrival radius; intermediate waypoint behaviour is unchanged.
+
+### Changed
+
+- Update dependencies to `com.ember.core` 2.3.0 and `com.ember.collision` 1.2.0; `com.ember.ecs` remains 1.17.0.
+
+### Notes
+
+- Both new configs are opt-in and preserve previous behaviour when disabled; they apply only to agents in the `NavSteeringSystem` / `NavAgentSystem` pipeline. No performance benchmarks were run for this version, and no performance or sample-validation data is claimed.
+
+## [0.7.7] — Dependency updates
+
+### Changed
+
+- Update dependencies to `com.ember.core` 2.2.0 and `com.ember.collision` 1.1.0; `com.ember.ecs` remains 1.17.0. **No changes to this package's source code** — the bump only keeps exact versions consistent across the dependency chain: UPM resolves by exact version, so this package must follow when upstream moves.
+
+### Notes
+
+- No API changes, no behavioural changes (zero changes to Navigation's own runtime code); existing integrations need no migration.
+- No performance benchmarks were run for this version; no estimated numbers are claimed.
+
+## [0.7.6] — Dependency updates
+
+### Changed
+
+- Update dependencies to `com.ember.core` 2.1.12 and `com.ember.collision` 1.0.21. **No changes to this package's source code** — Core 2.1.12 fixes four defects (dual-velocity chunk overwrite race in movement integration, presentation-layer slot leak, spatial-tree inserts without stamp, sync-system query mask) and adds two internal optimizations (batched spatial-index maintenance, per-slot change sync in the presentation layer). The bump only keeps exact versions consistent across the dependency chain — UPM resolves by exact version, so this package must follow when upstream moves.
+
+### Notes
+
+- No API changes, no behavioural changes (zero changes to Navigation's own runtime code); existing integrations need no migration.
+- No performance benchmarks were run for this version; no estimated numbers are claimed.
+
+## [0.7.5] — Row-compact neighbor scanning and snapshot gather/write-back
+
+### Changed
+
+- **Row-compact neighbor-grid scanning** (`NavNeighborGrid`): when the grid comes from the production `Build`/`Refresh` counting sort, consecutive cells in a row occupy a contiguous range in `SortedAgents`, so a whole row is scanned once from the first cell's start to the last cell's end instead of reading ranges cell by cell. Traversal order, candidate criteria, and equal-distance neighbor insertion order stay identical to the legacy per-cell contract. The public query signature is unchanged; externally hand-built grids still take the per-cell compatible path (`NavAgentJob.CompactGrid` defaults to 0). Scan-radius rounding and clamping now compare before casting, so very large neighbor distances no longer overflow the integer conversion.
+- **Snapshot gather and velocity write-back** (`NavAgentSnapshot`, `NavAgentSystem`): the main thread synchronously calls stateless Burst copy functions per chunk to gather positions, velocities, preferred velocities, radii, and other columns, folding the bounding box and max radius into the same pass; velocities are written back in batches per chunk. Results are bit-identical to the old row-by-row implementation.
+
+### Notes
+
+- Internal optimization with no new public API. ORCA math, wiring order, thresholds, and dependencies are unchanged; existing wiring needs no migration.
+
+## [0.7.4] — Incremental neighbor-grid refresh and redundant ORCA solve skipping
+
+### Changed
+
+- **Incremental neighbor-grid refresh** (`NavNeighborGrid.Refresh` / `NavNeighborGridBuildJob`): when the previous grid build is valid and the grid layout and agent count are unchanged, cell assignments are recomputed from current positions and compared row by row. If all match, count clearing, prefix sums and scatter are skipped. If any changed, counts are adjusted by deltas for exited and entered cells, then prefix sums and scatter are stably rebuilt with the same order-preserving semantics. Any layout or agent-count change, workspace reallocation, empty world or missing config falls back to a full `Build`. Rebuild results are bit-identical to a full build of the same input.
+- **Stationary agents skip redundant ORCA solving** (`NavAgentSleepMath`): stationary agents remain in the neighbor grid and still take part in neighbor queries and obstacle checks every frame. Only when actual and preferred velocities are both exactly zero, no static constraint line was generated, and every selected neighbor is exactly stationary and safely separated, the tick's constraint construction and linear program are skipped and zero velocity is written back. Neighbor counts are still recorded. When any condition changes, the original solver path runs in the same tick.
+
+### Notes
+
+- Internal performance optimization with no new public API, no changes to default behavior, system ordering or parameters, no new dependencies, and no migration needed for existing wiring.
+
+## [0.7.3] — Order-preserving grid build and parallel projection
+
+### Changed
+
+- **`NavAgentSystem`**: neighbor-grid construction now runs as a single order-preserving Burst `IJob`
+  (`NavNeighborGridBuildJob`); the dependent `NavAgentJob` still solves agents in parallel, and both
+  jobs complete within the same `OnTick` along the dependency chain. Grid construction keeps its
+  order-preserving semantics (agents within a cell stay sorted by index; counts and scatter match the
+  previous implementation). Snapshot gathering reads per-chunk column pointers directly and folds the
+  bounding box and max radius into the same pass.
+- **Capacity safety for dynamic agent growth**: `m_CellIndices` now grows with agent capacity
+  (decoupled from grid allocation), preventing out-of-bounds access when agents are added without the
+  grid growing. The grid workspace grows geometrically to avoid reallocating on small bounding-box
+  increases.
+- **`NavProjectionSystem`**: detection and correction run chunk-parallel in Burst
+  (`NavProjectionJob`, one task per chunk); the main thread aggregates the per-chunk stats after
+  `Complete` in the same tick. Behavior is unchanged: optional `LinearVelocity` / `LocalToWorld`
+  columns are written only when present, corrections stay on the same side and never cross walls,
+  projection remains the fallback after integration, and system ordering and default parameters are
+  unchanged.
+
+### Notes
+
+- No API or default-parameter changes and no new public API or dependencies; existing wiring remains
+  valid, with no migration required. Projects registering systems individually must still register
+  `NavProjectionGroup` after integration.
+
+## [0.7.2] — Revalidate clipping at corners
+
+### Fixed
+
+- **`NavWallMath.ClipVelocity` revalidates the clipped path**: after clearing the primary normal, the
+  tangent can still run into another wall (L-shaped or block corners). The primary path and candidate
+  revalidation now share one segmented test; when the tangent is blocked, candidates fall back axis by
+  axis from the original limited velocity, and a 3D double-axis corner keeps the only walkable single
+  axis. At most 4 segments per candidate path. This fixes agents being written into an unwalkable voxel
+  at a corner and then pulled back 0.3–0.8 m by projection.
+- `NavWallConstraintSystem` / `NavWallMath` cost and prediction-range comments now say “at most four
+  segments per candidate path”.
+
+## [0.7.1] — Framework dependencies
+
+- Update dependencies to `com.ember.ecs` 1.17.0, `com.ember.core` 2.1.11, `com.ember.collision` 1.0.20. No changes to Navigation runtime code.
+
+## [0.7.0] — Wall constraint: blocked before integration, corrected without crossing walls
+
+### Added
+
+- **`NavWallConstraintSystem`** (registered automatically, last in `NavAvoidanceSystemGroup`): predicts
+  `p + v·dt` before integration and clears the velocity's normal component — leaving only the tangent —
+  when the predicted position is unwalkable. Positions are **never written into a wall**; agents slide
+  along it. At most 4 predicted-voxel segments per candidate path; stationary agents are skipped with
+  no query.
+- **`NavWallMath`**: `ClipVelocity` / `ExitDirection` / `TryStepToWalkable` / `RemoveNormal` /
+  `QuantizeDirection` — pure, allocation-free functions pinned directly by CLI tests (`NavWallMathTests`).
+- **`ProjectionTickStats.CorrectedAgents` / `UnresolvedAgents` / `CrossedWallPrevented`**: separates
+  "corrected", "still penetrating but kept in place rather than crossing", and "extrapolation refused
+  because an occupied voxel blocks the way". `ProjectedAgents` is kept as an alias of `CorrectedAgents`.
+
+### Changed
+
+- **`NavProjectionSystem` now extrapolates same-side, voxel by voxel**: the old "nearest walkable ring
+  search" returned the first free voxel, and both sides of a 1.5 m wall lie inside the search range, so
+  agents could be snapped to the far side. It now walks ≤ `MaxExitSteps` (3) voxels along the distance-
+  field gradient, requires every candidate voxel to be unoccupied, and stays in place when blocked;
+  the written position is re-verified.
+- A successful correction also **clears the velocity's normal component** (keeping the tangent) and
+  **writes `LocalToWorld.c3` in the same tick**, removing the per-frame "push into wall → snapped back →
+  push again" step and the one-frame render lag.
+- `ProjectionTickStats` gains an 8-argument constructor; the old 5-argument one is kept (new fields take
+  0 / mirror `projectedAgents`), so existing diagnostics scripts do not break.
+- Projection cost structure changes accordingly: the main path is ≤3 voxel tests per agent; the ring
+  search only supplies a direction when the distance-field gradient is zero. In steady state
+  `PenetratingAgents` should be 0 and projection is just the full scan.
+
+### Notes
+
+- Projects registering systems individually must place `NavWallConstraintSystem` after all
+  velocity writers and before integration; otherwise positions still enter walls and only post-hoc
+  projection pulls them back — the jitter case.
+- Behaviour is pinned by `NavWallMathTests` (velocity clipping / same-side extrapolation / no wall
+  crossing) and `NavProjectionRawTests` (bitset edges, distance field, scan order).
+
+## [0.6.1] — Framework dependencies
+
+### Changed
+
+- Use `com.ember.ecs` 1.16.1, `com.ember.core` 2.1.10, `com.ember.collision` 1.0.19 for the entity and component CRUD improvements in Ember 1.16.1.
+
 ## [0.6.0] — Projection: on by default, 4.2× faster
 
 ### Added

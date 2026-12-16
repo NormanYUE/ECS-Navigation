@@ -4,6 +4,151 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.8.1] — 2026-12-16 — 同步依赖版本
+
+### Changed
+
+- 同步精确依赖为 `com.ember.core` 2.3.1、`com.ember.collision` 1.2.1；`com.ember.ecs` 保持 1.17.0。本版本仅同步依赖，导航运行时、公开 API 与默认行为不变。
+
+### Notes
+
+- 上游性能注意事项：生命周期事件按 Tick 只读消费且不得释放或跨 Tick 缓存（Core）；接触索引单实例持有、按需 `Rebuild`、用后 `Dispose` 且查询输出由调用方释放（Collision）。
+
+## [0.8.0] — 2026-12-16 — 平滑抵达与期望速度平滑
+
+### Added
+
+- **平滑抵达**（`NavArrivalConfig` / `NavArrivalMath`）：默认关闭（`Enabled = false`）。启用后只对路径终点生效：进入 `StopRadius`（默认 0.35 米）时期望速度归零并停止，停止后超过 `ResumeRadius`（默认 0.7 米）才恢复；`StopRadius`–`SlowdownRadius`（默认 2.0 米）之间线性降速。`TeleportDistance`（默认 2 米）与 `4 × MaxSpeed × dt + 0.001` 取大者判定传送并重置状态。中间航点仍按 `NavConfig.ArriveRadius` 推进。
+- **期望速度平滑**（`NavVelocityConfig` / `NavVelocityMath`）：默认关闭（`Enabled = false`）。启用后在 `NavAgentSystem` 收集快照、ORCA 避障前按 `1 - exp(-dt / SmoothingTime)` 指数平滑期望速度，`SmoothingTime` 单位秒、默认 `0.1`；输出限制在代理 `MaxSpeed` 内，零目标立即清零历史。平滑作用于期望速度，不改变避障后的实际速度语义。
+- **每实体状态与重置**（`NavPathState.Arrival` / `NavDesiredVelocity.VelocityState`）：首次取得路径、终点签名（终点位置 + 航点数）变化或检测到传送时重置抵达迟滞与平滑历史；关闭平滑时在路径代理写回时清空平滑历史。提供 `NavArrivalMath.Reset` / `NavVelocityMath.Reset` 供自定义代码显式重置。
+- **`NavPathFollower.Step` 重载**：新增独立终点到达半径参数，中间航点行为不变。
+
+### Changed
+
+- 依赖更新为 `com.ember.core` 2.3.0、`com.ember.collision` 1.2.0；`com.ember.ecs` 保持 1.17.0。
+
+### Notes
+
+- 两项新配置均为 opt-in，默认关闭时保持旧行为；仅作用于 `NavSteeringSystem` / `NavAgentSystem` 管线中的代理。本版本未做性能跑分，不附性能或样例验证数据。
+
+## [0.7.7] — 依赖更新
+
+### Changed
+
+- 依赖更新为 `com.ember.core` 2.2.0 与 `com.ember.collision` 1.1.0；`com.ember.ecs` 仍为 1.17.0。**本包源码未变** —— 提升版本只为让依赖链上的精确版本一致：UPM 按精确版本解析，上游包移动后本包必须跟随。
+
+### Notes
+
+- 无 API 变化、无行为变化（Navigation 自身运行时代码零改动），现有接入无须迁移。
+- 本版本未做性能跑分，不附任何估算数字。
+
+## [0.7.6] — 依赖更新
+
+### Changed
+
+- 依赖更新为 `com.ember.core` 2.1.12 与 `com.ember.collision` 1.0.21。**本包源码未变** ——
+  Core 2.1.12 修复运动积分双速度块并发覆盖、表现层槽位泄漏、空间树插入不打戳与
+  同步系统查询掩码四个缺陷，并含空间索引批量维护与表现层按槽变化同步两项内部优化；
+  提升版本只为让依赖链上的精确版本一致 —— UPM 按精确版本解析，上游包移动后本包必须跟随。
+
+### Notes
+
+- 无 API 变化、无行为变化（Navigation 自身运行时代码零改动），现有接入无须迁移。
+- 本版本未做性能跑分，不附任何估算数字。
+
+## [0.7.5] — 整行紧凑邻居扫描与快照收集回写
+
+### Changed
+
+- **邻居网格整行紧凑扫描**（`NavNeighborGrid`）：网格由生产 `Build`/`Refresh` 计数排序生成时，同一行连续格在 `SortedAgents` 中占据连续区间，整行从首格起点到末格终点一次扫描，不再逐格读取区间。遍历顺序、候选判据与等距邻居的插入顺序和旧逐格合同一致。公开查询签名不变；外部手工构造的网格仍走逐格兼容路径（`NavAgentJob.CompactGrid` 默认 0）。扫描半径的取整与夹取改为先比较后截断，超大邻居距离不再发生整型溢出。
+- **快照收集与速度回写**（`NavAgentSnapshot`、`NavAgentSystem`）：主线程按 chunk 同步调用无状态 Burst 复制函数，收集位置、速度、期望速度、半径等列，并在同一趟合并包围盒与最大半径；速度按 chunk 批量写回。结果与旧逐行实现位级一致。
+
+### Notes
+
+- 内部优化，无新增公共 API。ORCA 数学、接入顺序、阈值与依赖均不变，现有接入无须迁移。
+
+## [0.7.4] — 邻居网格增量刷新与静止代理求解跳过
+
+### Changed
+
+- **邻居网格增量刷新**（`NavNeighborGrid.Refresh` / `NavNeighborGridBuildJob`）：上次建表有效且网格布局与代理数均未变化时，逐行按当前位置重算并比较格归属。全部相同时跳过格计数清零、前缀和与散布。有变化时对移出格与新格差量调整计数，再稳定重建前缀和与散布，保持原有保序语义。布局或代理数变化、工作区重分配、空世界或缺少配置时回到全量 `Build`。重建结果与同输入全量建表位级一致。
+- **静止代理跳过冗余 ORCA 求解**（`NavAgentSleepMath`）：静止代理仍留在邻居网格中，每帧继续参与邻居查询与障碍检测。仅当实际速度与期望速度均为零、未产生静态约束线，且选中的邻居全部精确静止并安全分离时，跳过该 tick 的约束构建与线性规划并写回零速度。邻居计数照常记录。任一条件变化时同一 tick 回退原求解路径。
+
+### Notes
+
+- 内部性能优化，无新增公共 API，默认行为、系统顺序与参数不变，无新增依赖，现有接入无须迁移。
+
+## [0.7.3] — 保序网格建表与并行投影
+
+### Changed
+
+- **`NavAgentSystem`**：邻居网格建表改由单个保序的 Burst `IJob`（`NavNeighborGridBuildJob`）执行；
+  依赖它的 `NavAgentJob` 仍按代理并行求解，两个作业在同一次 `OnTick` 内按依赖链完成。建表语义保持
+  保序（同格内按代理下标升序、格计数与散布结果与旧版一致）。收集快照时按 chunk 直接取列指针，
+  并在同一趟里合并包围盒与最大半径。
+- **动态增员的容量安全**：`m_CellIndices` 随代理容量一起扩容（不再与网格分配绑定），避免网格大小
+  未变而代理增加时越界；网格工作区改为几何增长，减少包围盒微增触发的重分配。
+- **`NavProjectionSystem`**：检测与纠正改为 Burst 分块并行（`NavProjectionJob`，每 chunk 一个任务），
+  同一 tick 内 `Complete` 后由主线程汇总逐块统计。保持原有行为：可选组件
+  `LinearVelocity` / `LocalToWorld` 按原型存在与否写回、只沿同侧外推不跨墙、投影仍是积分后的兜底；
+  系统顺序与默认参数不变。
+
+### Notes
+
+- 无 API 与默认值变动，无新增公共 API 或依赖；原有接入方式仍可用，无需迁移。逐个注册系统的业务
+  仍需保证 `NavProjectionGroup` 在积分之后。
+
+## [0.7.2] — 墙角裁剪复验
+
+### Fixed
+
+- **`NavWallMath.ClipVelocity` 复验裁剪后的路径**：清掉主轴法向后，切向仍可能撞上另一面墙（L 形/方块拐角）。
+  现在主路径与候选复验共用同一逐段判定，切向不通时从原始受限速度按轴回退，并在 3D 双轴墙中保留仅剩的
+  可走单轴；每条候选路径最多 4 段。修复了代理在墙角被写入不可走体素、随后被投影 0.3–0.8 m 拉回的抖动。
+- `NavWallConstraintSystem` / `NavWallMath` 的成本与预测范围说明同步为“每条候选路径最多四段”。
+
+## [0.7.1] — 更新框架依赖
+
+- 依赖更新为 `com.ember.ecs` 1.17.0、`com.ember.core` 2.1.11、`com.ember.collision` 1.0.20。Navigation 运行时代码保持不变。
+
+## [0.7.0] — 墙体约束：积分前挡墙 + 纠正不跨墙
+
+### Added
+
+- **`NavWallConstraintSystem`**（随 `NavAvoidanceSystemGroup` 自动注册，排在组内最后）：积分前预测
+  `p + v·dt`，落点不可走就清掉速度的法向分量、只留切向，位置**从来不会被写进墙里**，代理沿墙滑动。
+  每条候选路径最多 4 段预测体素判定；静止代理直接跳过，不付任何查询。
+- **`NavWallMath`**：`ClipVelocity` / `ExitDirection` / `TryStepToWalkable` / `RemoveNormal` /
+  `QuantizeDirection`，纯函数、零分配，CLI 单测直接钉住（`NavWallMathTests`）。
+- **`ProjectionTickStats.CorrectedAgents` / `UnresolvedAgents` / `CrossedWallPrevented`**：区分
+  「纠正成功」「仍穿透但拒绝跨墙（保持原位）」「因前方被占据体素挡住而拒绝外推」。
+  `ProjectedAgents` 保留旧名，与 `CorrectedAgents` 同值。
+
+### Changed
+
+- **`NavProjectionSystem` 改为同侧逐体素外推**：不再「环形搜索第一个可走体素」—— 1.5 m 薄墙两侧
+  都在搜索范围内，旧实现会把代理甩到墙的另一侧。现在只沿距离场梯度给出的同侧方向走
+  ≤ `MaxExitSteps`（3）步，每步要求候选体素未被占据，撞上占据体素或越界就保持原位；写回后复验落点。
+- 纠正成功时**连带清速度法向**（留切向），并**同 tick 写 `LocalToWorld.c3`**，消除
+  「顶墙 → 拉回 → 再顶」的每帧阶跃与渲染滞后一帧。
+- `ProjectionTickStats` 增加 8 参数构造函数；旧 5 参数构造函数保留（新增字段取 0 / 与
+  `projectedAgents` 同值），既有诊断脚本不必改。
+- 投影的成本结构随之改变：正道是每代理 ≤3 次体素判定，环形搜索只在距离场梯度为零时用来取方向。
+  稳态下 `PenetratingAgents` 应为 0，投影只剩全量扫描。
+
+### Notes
+
+- 自己逐个注册系统的业务侧，必须把 `NavWallConstraintSystem` 插在「所有写速度的系统之后、积分之前」；
+  否则位置照旧进墙，只能靠事后投影拉回，表现为抖动。
+- 行为由 `NavWallMathTests`（速度裁剪 / 同侧外推 / 不跨墙）与 `NavProjectionRawTests`
+  （位集边界、距离场、扫描顺序）锁定。
+
+## [0.6.1] — 更新框架依赖
+
+### Changed
+
+- 依赖更新为 `com.ember.ecs` 1.16.1、`com.ember.core` 2.1.10、`com.ember.collision` 1.0.19，接入 Ember 1.16.1 的实体和组件增删改查优化。
+
 ## [0.6.0] — 投影：默认接入 + 4.2 倍提速
 
 ### Added

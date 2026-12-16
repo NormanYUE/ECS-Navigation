@@ -26,5 +26,8 @@ namespace Ember.Navigation
 
         /// <summary>路径代际：重烘焙 / 重新寻路后旧句柄即失效，以此辨别。</summary>
         public int Generation;
+
+        /// <summary>平滑抵达的每实体迟滞状态（opt-in；默认未启用时保持零值）。</summary>
+        public NavArrivalState Arrival;
     }
 }

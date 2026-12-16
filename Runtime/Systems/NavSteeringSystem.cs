@@ -64,12 +64,12 @@ namespace Ember.Navigation
 
             EnsureCapacity(agentCount);
             m_Agents.Resize(agentCount, NativeArrayOptions.ClearMemory);
-            if (!FillAgents(world, chunks, config)) return;
+            if (!FillAgents(world, chunks, config, ctx.DeltaTime)) return;
 
             var job = new NavSteeringJob { Agents = m_Agents.AsArray() };
             job.Schedule(m_Agents.Length, 64, default).Complete();
 
-            WriteBack(chunks);
+            WriteBack(chunks, config);
         }
 
         /// <summary>第一遍：数出带路径的代理数。</summary>
@@ -90,9 +90,10 @@ namespace Ember.Navigation
         }
 
         /// <summary>第二遍：把带路径的代理收进稠密数组，并取航点基址。</summary>
-        private unsafe bool FillAgents(World world, ReadOnlyChunkList chunks, in NavConfig config)
+        private unsafe bool FillAgents(World world, ReadOnlyChunkList chunks, in NavConfig config, float deltaTime)
         {
             int cursor = 0;
+            bool detectRetarget = config.Arrival.Enabled || config.VelocitySmoothing.Enabled;
             for (int i = 0; i < chunks.Count; i++)
             {
                 Chunk chunk = chunks[i];
@@ -117,6 +118,11 @@ namespace Ember.Navigation
                         Speed = agent.MaxSpeed,
                         ArriveRadius = config.ArriveRadius,
                         LookAheadDistance = config.LookAheadDistance,
+                        ArrivalConfig = config.Arrival,
+                        ArrivalState = path.Arrival,
+                        DeltaTime = deltaTime,
+                        DetectRetarget = detectRetarget,
+                        ResetVelocitySmoothing = false,
                     };
                 }
             }
@@ -125,7 +131,7 @@ namespace Ember.Navigation
         }
 
         /// <summary>第三遍：按同一遍历顺序把推进结果写回组件。</summary>
-        private void WriteBack(ReadOnlyChunkList chunks)
+        private void WriteBack(ReadOnlyChunkList chunks, in NavConfig config)
         {
             int cursor = 0;
             for (int i = 0; i < chunks.Count; i++)
@@ -142,9 +148,25 @@ namespace Ember.Navigation
                     if (path.WaypointCount <= 0) continue;
 
                     NavSteeringAgent agent = m_Agents[cursor++];
-                    desired.At(row) = new NavDesiredVelocity(agent.DesiredVelocity);
+                    NavDesiredVelocity desiredComponent = desired.At(row);
+                    if (!config.VelocitySmoothing.Enabled)
+                        desiredComponent.VelocityState = default;
+                    else if (agent.ResetVelocitySmoothing)
+                        NavVelocityMath.Reset(ref desiredComponent.VelocityState);
+                    desiredComponent.Value = agent.DesiredVelocity;
+                    desired.At(row) = desiredComponent;
 
                     path.CurrentIndex = agent.CurrentIndex;
+                    if (agent.DetectRetarget || agent.ArrivalConfig.Enabled)
+                        path.Arrival = agent.ArrivalState;
+                    if (!config.Arrival.Enabled)
+                    {
+                        // 关闭抵达期间清掉停止迟滞，重新启用时旧 Stopped 不得复活；
+                        // 跟踪签名/传送字段保留，供速度平滑继续检测重定向；无路径实体不进入此分支。
+                        NavArrivalState arrival = path.Arrival;
+                        arrival.Stopped = false;
+                        path.Arrival = arrival;
+                    }
                     paths.At(row) = path;
                 }
             }

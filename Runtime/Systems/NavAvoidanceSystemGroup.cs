@@ -13,6 +13,10 @@ namespace Ember.Navigation
     /// manager.GetTicker(fixedIdx).Register&lt;MotionSystemGroup&gt;();
     /// </code>
     /// 业务已有自己的积分系统时可不注册后者，自行接管。
+    ///
+    /// <b>组内最后一个是墙体约束</b>（<see cref="NavWallConstraintSystem"/>）：它把
+    /// 「预测落点不可走」的速度法向分量清掉，所以必须在<b>所有写速度的系统之后、积分之前</b>。
+    /// 自己逐个注册系统的业务侧要把它插到同样的位置，否则墙上只能靠事后投影拉回（抖动）。
     /// </summary>
     public sealed class NavAvoidanceSystemGroup : SystemGroup
     {
@@ -24,6 +28,7 @@ namespace Ember.Navigation
         {
             ticker.Register<NavSteeringSystem>();
             ticker.Register<NavAgentSystem>();
+            ticker.Register<NavWallConstraintSystem>();   // 速度写完之后、积分之前
         }
     }
 }

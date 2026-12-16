@@ -1,20 +1,32 @@
 using System.Diagnostics;
 using Ember.Core;
+using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
+using Unity.Jobs;
 using Unity.Mathematics;
 
 namespace Ember.Navigation
 {
     /// <summary>
-    /// 导航位置投影：把越出可行走区的代理拉回最近的可行走体素。
+    /// 导航位置投影：把越出可行走区的代理沿<b>同侧</b>外推逐体素纠正回可走体素，
+    /// 走不到就保持原位（计入 <see cref="ProjectionTickStats.UnresolvedAgents"/>），
+    /// <b>永不跨墙瞬移</b>。
     ///
     /// <b>为什么需要</b>：ORCA 是软约束 —— 它求的是「尽量不撞」的速度，不保证结果落在
-    /// 可行走区内。人挤人时编队外圈的代理会被持续挤压，加上路径跟随的横向修正，
-    /// 代理会一点点蹭进墙边的间隔不足带、甚至墙里。这些代理随后会一直卡在那儿：
-    /// 起点不可走时寻路直接失败（<c>NavAStar.Begin</c> 的可走性校验），而失败不会被重试。
+    /// 可行走区内。真正挡住「位置写进墙里」的是积分前的那道速度裁剪
+    /// （<see cref="NavWallConstraintSystem"/>）；本系统是它没接上时的兜底，
+    /// 也覆盖烘焙变更、传送、出生点落进墙里这类速度约束管不到的情形。
     ///
-    /// <b>为什么是硬投影而不是加权软约束</b>：软约束只在「代理还愿意往墙里走」时起作用，
-    /// 而这里的情形是代理已经被别人推到了墙里 —— 需要的是一次确定性的纠正，不是再给一个力。
+    /// <b>为什么不再「就近瞬移」</b>：旧实现按环壳取<b>第一个</b>可走体素，1.5 m 的薄墙两侧
+    /// 都在 <see cref="MaxSearchRings"/> 的范围内 —— 代理会被直接甩到墙的另一侧（验收里的
+    /// 「闪出墙外」）。现在只沿距离场梯度给出的同侧方向逐体素走，每步都要求候选体素未被占据，
+    /// 一旦被占据体素挡住就停下：宁可这一 tick 不纠正，也不许跨过墙。
+    ///
+    /// <b>为什么纠正时连带清速度法向</b>：只改位置的话，速度仍指着墙，下一帧照样顶进去，
+    /// 形成「顶墙 → 拉回 → 再顶」的每帧阶跃。清掉法向、留下切向，代理就沿墙滑出去。
+    ///
+    /// <b>为什么同 tick 写 LocalToWorld</b>：只写 <c>LocalTransform</c> 时世界矩阵仍是纠正前的
+    /// 位置，渲染会滞后一帧 —— 穿墙那一帧肉眼可见。纠正后立刻把平移列写掉。
     ///
     /// <b>注册位置</b>：必须在<b>积分之后</b>（代理位置已更新）且在同一 tick 内。
     /// 用 <see cref="NavProjectionGroup"/> 统一注册，那条组注释写明了为什么不能放进避障组：
@@ -23,10 +35,14 @@ namespace Ember.Navigation
     /// <b>不注册 = 允许永久穿墙</b>：被挤进墙里的代理不会自己出来，起点不可走时寻路直接失败、
     /// 不重试。10k 单位实测：关闭后穿墙率随时间单调累积（4.2% → 30.9% → 38.3%）。
     ///
-    /// 串行实现：需要读 World 托管侧缓冲（非 job-safe），与 <see cref="NavDynamicObstacleSystem"/> 同理。
+    /// <b>并行实现</b>：主线程每 tick 只收列指针、分块描述并调度 <see cref="NavProjectionJob"/>
+    /// （Burst <c>IJobParallelFor</c>，每 chunk 一个任务），Complete 后串行归并逐块统计。
+    /// World 托管侧缓冲只由主线程取指针，Job 内不访问 World。
     ///
-    /// <b>成本在哪里</b>：全量扫描只是每个代理一次体素查询，大头是越界代理的环形搜索 —— 每个越界
-    /// 代理最多试 1225 个候选体素。所以障碍位集与距离场的指针每 tick 只取一次、候选判定走裸指针：
+    /// <b>成本在哪里</b>：全量扫描只是每个代理一次体素查询，大头是穿透代理的纠正 —— 旧实现是
+    /// 「环形搜索到第一个可走体素」（最多 4 环 = 81 个 2D 候选）。现在正道是沿外推方向走
+    /// <see cref="NavWallMath.MaxExitSteps"/> 步体素（≤3 次判定），环形搜索只在距离场梯度为零时
+    /// 用来取<b>方向</b>。障碍位集与距离场的指针仍然每 tick 只取一次：
     /// <see cref="NavWorldView.IsWalkable"/> 每次调用要付两次 <c>World.GetBuffer</c>，在 10k 场景下
     /// 60–80 个越界代理就能吃掉 8.9 ms（见 docs~/measurements/nav-projection-baseline.md）。
     /// </summary>
@@ -49,6 +65,10 @@ namespace Ember.Navigation
 
         private EntityQuery m_Query;
 
+        // 投影分块描述与逐块统计复用区；仅块数增长时重新分配。
+        private NativeArray<NavProjectionChunk> m_Chunks;
+        private NativeArray<NavProjectionChunkResult> m_ChunkResults;
+
         // 查询在 OnCreate 构造，不用字段初始化器：系统由 SystemTicker.Register 立即构造，
         // 早于 ECSManager.Start()、早于 World 构造，而 ComponentMask.With<T>() 会当场读组件注册表。
         public override void OnCreate()
@@ -59,12 +79,35 @@ namespace Ember.Navigation
                 new ComponentMask().With<Static>().With<Disabled>());
         }
 
+        public override void OnDestroy()
+        {
+            if (m_Chunks.IsCreated) m_Chunks.Dispose();
+            if (m_ChunkResults.IsCreated) m_ChunkResults.Dispose();
+            base.OnDestroy();
+        }
+
+        private void EnsureChunkCapacity(int required)
+        {
+            if (m_Chunks.IsCreated && m_Chunks.Length >= required) return;
+
+            int previous = m_Chunks.IsCreated ? m_Chunks.Length : 0;
+            if (m_Chunks.IsCreated) m_Chunks.Dispose();
+            if (m_ChunkResults.IsCreated) m_ChunkResults.Dispose();
+
+            int capacity = previous > 0 ? math.max(required, previous * 2) : math.max(required, 16);
+            m_Chunks = new NativeArray<NavProjectionChunk>(capacity, Allocator.Persistent);
+            m_ChunkResults = new NativeArray<NavProjectionChunkResult>(capacity, Allocator.Persistent);
+        }
+
+        // 纠正会连带写速度（清法向）与世界矩阵（同 tick 渲染对齐），两者都是写访问。
         protected override void DeclareAccess(AccessBuilder access) => access
             .Read<NavAgent>()
             .Read<NavWorld>()
             .Read<Static>()
             .Read<Disabled>()
-            .Write<LocalTransform>();
+            .Write<LocalTransform>()
+            .Write<LinearVelocity>()
+            .Write<LocalToWorld>();
 
         protected override void OnTick(SystemContext ctx)
         {
@@ -73,16 +116,25 @@ namespace Ember.Navigation
             int scanned = 0;
             int penetrating = 0;
             int projected = 0;
-            Tick(ctx, ref scanned, ref penetrating, ref projected);
+            int unresolved = 0;
+            int crossedWallPrevented = 0;
+            Tick(ctx, ref scanned, ref penetrating, ref projected, ref unresolved, ref crossedWallPrevented);
 
             double milliseconds = (Stopwatch.GetTimestamp() - start) * MillisecondsPerTick;
             if (milliseconds > s_PeakMilliseconds) s_PeakMilliseconds = milliseconds;
 
             LastTick = new ProjectionTickStats(
-                milliseconds, s_PeakMilliseconds, scanned, penetrating, projected);
+                milliseconds, s_PeakMilliseconds, scanned, penetrating, projected,
+                projected, unresolved, crossedWallPrevented);
         }
 
-        private unsafe void Tick(SystemContext ctx, ref int scanned, ref int penetrating, ref int projected)
+        private unsafe void Tick(
+            SystemContext ctx,
+            ref int scanned,
+            ref int penetrating,
+            ref int projected,
+            ref int unresolved,
+            ref int crossedWallPrevented)
         {
             World world = ctx.World;
             if (!world.TryGetNavWorld(out NavWorldView view) || !view.IsReady) return;
@@ -102,34 +154,63 @@ namespace Ember.Navigation
             else
                 distance8 = (byte*)world.GetBuffer<byte>(state.Distance).UnsafePtr;
 
+            EnsureChunkCapacity(chunks.Count);
+
+            int chunkCount = 0;
             for (int c = 0; c < chunks.Count; c++)
             {
                 Chunk chunk = chunks[c];
+                if (chunk.Count <= 0) continue;
+
                 ChunkColumn<LocalTransform> transforms = chunk.GetColumn<LocalTransform>();
                 ChunkColumn<NavAgent> agents = chunk.GetColumn<NavAgent>();
 
-                for (int row = 0; row < chunk.Count; row++)
+                // 组件是否随实体存在由原型决定 —— 同一块内的实体同原型，取首行探一次即可，
+                // 不要逐代理查表（10k 代理就是 10k 次哈希）。
+                Entity probe = chunk.GetEntity(0);
+                bool hasVelocity = world.HasComponent<LinearVelocity>(probe);
+                bool hasWorldMatrix = world.HasComponent<LocalToWorld>(probe);
+
+                long velocityPtr = 0;
+                long matrixPtr = 0;
+                if (hasVelocity) velocityPtr = (long)chunk.GetColumn<LinearVelocity>().UnsafePtr;
+                if (hasWorldMatrix) matrixPtr = (long)chunk.GetColumn<LocalToWorld>().UnsafePtr;
+
+                m_Chunks[chunkCount] = new NavProjectionChunk
                 {
-                    scanned++;
+                    TransformsPtr = (long)transforms.UnsafePtr,
+                    AgentsPtr = (long)agents.UnsafePtr,
+                    VelocitiesPtr = velocityPtr,
+                    MatricesPtr = matrixPtr,
+                    Count = chunk.Count,
+                };
+                chunkCount++;
+            }
 
-                    float3 position = transforms.At(row).Position;
-                    float radius = agents.At(row).Radius;
+            if (chunkCount <= 0) return;
 
-                    int3 voxel = grid.WorldToVoxelOnGrid(position);
-                    if (!grid.IsInside(voxel)) continue;
+            var job = new NavProjectionJob
+            {
+                Chunks = m_Chunks,
+                Results = m_ChunkResults,
+                Grid = grid,
+                OccupancyPtr = (long)occupancy,
+                Distance8Ptr = (long)distance8,
+                Distance16Ptr = (long)distance16,
+                DistanceBits = state.DistanceBits,
+                MaxBakeRadius = state.MaxBakeRadius,
+            };
+            job.Schedule(chunkCount, 1, default).Complete();
 
-                    int required = NavWorldView.RequiredLevelFor(radius, state.DistanceBits, state.MaxBakeRadius);
-                    if (IsWalkableRaw(in grid, occupancy, distance8, distance16, voxel, required)) continue;
-
-                    penetrating++;
-
-                    if (!TryFindNearestWalkable(in grid, occupancy, distance8, distance16, voxel, required, out int3 target))
-                        continue;
-
-                    float3 projectedPosition = grid.VoxelToWorld(target);
-                    transforms.At(row).Position = ProjectOntoGridAxes(position, projectedPosition, grid);
-                    projected++;
-                }
+            // 每 chunk 独占写入自己的结果槽；主线程串行归并，保持与旧扫描完全一致的统计口径。
+            for (int i = 0; i < chunkCount; i++)
+            {
+                NavProjectionChunkResult result = m_ChunkResults[i];
+                scanned += result.Scanned;
+                penetrating += result.Penetrating;
+                projected += result.Projected;
+                unresolved += result.Unresolved;
+                crossedWallPrevented += result.CrossedWallPrevented;
             }
         }
 
@@ -149,14 +230,46 @@ namespace Ember.Navigation
         }
 
         /// <summary>
-        /// 逐环向外找第一个可走体素：位移最小，因此不会把代理甩到墙的另一侧
-        /// （墙厚 1.5 米时，从墙内出发的最近可走点就在它进来的那一侧）。
+        /// 逐环向外找第一个可走体素（旧的就近纠正路径）。
+        ///
+        /// <b>现在只当「方向探针」用</b>：距离场梯度为零时，
+        /// <see cref="NavWallMath.ExitDirection"/> 借它回答「最近的可走体素在哪边」，
+        /// 拿到的只是方向 —— 真正的位移由 <see cref="NavWallMath.TryStepToWalkable"/> 逐体素走，
+        /// 每步都要求候选体素未被占据，因此不会再出现「最小环位移恰好落在墙另一侧」的瞬移。
+        /// 扫描顺序被 <c>NavProjectionRawTests</c> 锁住：环半径优先，环内 dz→dy→dx 升序。
         /// </summary>
         internal static unsafe bool TryFindNearestWalkable(
             in NavGrid grid, byte* occupancy, byte* distance8, ushort* distance16,
             int3 origin, int required, out int3 result)
         {
+            return FindNearestWalkable(
+                in grid, occupancy, distance8, distance16, origin, required, float3.zero, false, out result);
+        }
+
+        /// <summary>
+        /// 同上，但只接受落在 <paramref name="reference"/> 那一侧的候选（以 <paramref name="origin"/> 的
+        /// 体素中心为界）：1 体素厚的墙体两侧距离相等，不过滤时会恒选环内 −x 侧，
+        /// 把从 +x 撞进来的代理又向外推到墙的另一侧。
+        ///
+        /// 参考点恰好压在体素中心（|reference − center| ≈ 0）时同侧信息无从判断，
+        /// 此时退回不过滤 —— 位移侧还有「不许跨过占据体素」的逐体素校验兜底。
+        /// </summary>
+        internal static unsafe bool TryFindNearestWalkableSameSide(
+            in NavGrid grid, byte* occupancy, byte* distance8, ushort* distance16,
+            int3 origin, int required, float3 reference, out int3 result)
+        {
+            return FindNearestWalkable(
+                in grid, occupancy, distance8, distance16, origin, required, reference, true, out result);
+        }
+
+        private static unsafe bool FindNearestWalkable(
+            in NavGrid grid, byte* occupancy, byte* distance8, ushort* distance16,
+            int3 origin, int required, float3 reference, bool sameSideOnly, out int3 result)
+        {
             result = origin;
+            float3 center = grid.VoxelToWorld(origin);
+            float3 toReference = reference - center;
+            bool filterSide = sameSideOnly && math.lengthsq(toReference) > 1e-12f;
 
             for (int ring = 0; ring <= MaxSearchRings; ring++)
             {
@@ -171,6 +284,12 @@ namespace Ember.Navigation
                     if (!grid.IsInside(candidate)) continue;
                     if (!IsWalkableRaw(in grid, occupancy, distance8, distance16, candidate, required)) continue;
 
+                    // 同侧（filterSide）：候选相对体素中心的偏移必须与参考点同向。
+                    // 比较用世界空间的真实偏移（亚体素级），不是体素下标。
+                    if (filterSide
+                        && math.dot(grid.VoxelToWorld(candidate) - center, toReference) <= 0f)
+                        continue;
+
                     result = candidate;
                     return true;
                 }
@@ -184,7 +303,7 @@ namespace Ember.Navigation
         /// 二维网格（z 或 y 只有一层）里，第三个轴是网格自己挑的常数平面 ——
         /// 把它写进代理位置等于把代理挪到那个平面上（见 0.2.13 修的 z 漂移）。
         /// </summary>
-        private static float3 ProjectOntoGridAxes(float3 position, float3 projected, in NavGrid grid)
+        internal static float3 ProjectOntoGridAxes(float3 position, float3 projected, in NavGrid grid)
         {
             int3 dims = grid.Dimensions;
             if (dims.z == 1) return new float3(projected.x, projected.y, position.z);

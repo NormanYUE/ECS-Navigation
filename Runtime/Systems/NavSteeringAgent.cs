@@ -35,5 +35,20 @@ namespace Ember.Navigation
 
         /// <summary>本帧期望速度（Job 输出，串行侧写回组件）。</summary>
         public float3 DesiredVelocity;
+
+        /// <summary>平滑抵达配置（opt-in）。</summary>
+        public NavArrivalConfig ArrivalConfig;
+
+        /// <summary>每实体抵达迟滞状态（Job 内更新，串行侧写回路径组件）。</summary>
+        public NavArrivalState ArrivalState;
+
+        /// <summary>本 tick 步长（秒），用于传送判定。</summary>
+        public float DeltaTime;
+
+        /// <summary>是否跟踪目标签名 / 传送（抵达或速度平滑启用时）。</summary>
+        public bool DetectRetarget;
+
+        /// <summary>本帧是否要求下游清空速度平滑历史。</summary>
+        public bool ResetVelocitySmoothing;
     }
 }

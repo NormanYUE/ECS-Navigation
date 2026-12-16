@@ -55,6 +55,13 @@ namespace Ember.Navigation
         [ReadOnly] public NativeArray<int> CellCounts;
         [ReadOnly] public NativeArray<int> SortedAgents;
 
+        /// <summary>
+        /// 1 = 网格由生产 Build / 刷新生成，同一行连续格在 <see cref="SortedAgents"/> 中
+        /// 占据连续区间，允许整行一次遍历；0 = 外部手工构造的兼容分格（默认值），
+        /// 逐格按 CellStarts[cell] 与 CellCounts[cell] 读取。
+        /// </summary>
+        internal byte CompactGrid;
+
         // ---- 逐代理工作区（长度 = 代理数 × 容量）----
 
         // 跨元素读，见上方说明。
@@ -117,7 +124,8 @@ namespace Ember.Navigation
                 MaxRadius,
                 Dimension,
                 (int*)NeighborIndices.GetUnsafePtr() + neighborOffset,
-                (float*)NeighborDistances.GetUnsafePtr() + neighborOffset);
+                (float*)NeighborDistances.GetUnsafePtr() + neighborOffset,
+                CompactGrid != 0);
 
             NavOrcaLine* lines = (NavOrcaLine*)Lines.GetUnsafePtr() + lineOffset;
             int lineCount = 0;
@@ -133,6 +141,25 @@ namespace Ember.Navigation
             {
                 lines[lineCount++] = obstacleLine;
                 obstacleLineCount = 1;
+            }
+
+            // 静止休眠：本代理实际速度与期望速度都精确为零、判定参数正常、未产生静态约束线，
+            // 且全部选中邻居精确静止且安全分离时，原求解器的输出必为零（见 NavAgentSleepMath）——
+            // 跳过构线与线性规划，写回零速度；NeighborCounts 仍按原样记录，睡眠者留在邻居网格内。
+            // 任一条件不满足（新命令、被碰、邻居运动、重叠、静态约束、参数异常）立即走原求解路径；
+            // 判定只读当前 tick 的完整查询结果，不用跨帧标志或距离阈值屏蔽邻居影响。
+            if (obstacleLineCount == 0
+                && NavAgentSleepMath.BasicsAreSleepable(position, velocity, Preferred[index],
+                    radius, MaxSpeeds[index], TimeHorizon, TimeHorizonObst, TimeStep)
+                && NavAgentSleepMath.NeighborsAreSleepSafe(radius, TimeHorizon, neighborCount,
+                    (int*)NeighborIndices.GetUnsafePtr() + neighborOffset,
+                    (float*)NeighborDistances.GetUnsafePtr() + neighborOffset,
+                    (float3*)Velocities.GetUnsafeReadOnlyPtr(),
+                    (float*)Radii.GetUnsafeReadOnlyPtr()))
+            {
+                NewVelocities[index] = float3.zero;
+                NeighborCounts[index] = neighborCount;
+                return;
             }
 
             for (int i = 0; i < neighborCount && lineCount < MaxLines; i++)
