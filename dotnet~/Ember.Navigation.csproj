@@ -11,10 +11,10 @@
         <EmberFrameworkDir Condition="'$(EmberFrameworkDir)' == ''">$(MSBuildThisFileDirectory)../../Ember.Framework</EmberFrameworkDir>
         <EmberRuntimeDll Condition="'$(EmberRuntimeDll)' == ''">$(MSBuildThisFileDirectory)../../Ember.Package/Runtime/Ember.dll</EmberRuntimeDll>
         <EmberGeneratorDll Condition="'$(EmberGeneratorDll)' == ''">$(MSBuildThisFileDirectory)../../Ember.Package/RoslynAnalyzers/Ember.Generator.dll</EmberGeneratorDll>
-        <!-- dotnet~/Editor/ 是嵌套的 Editor 工程，它自己的 obj/ 会生成 AssemblyInfo /
-             AssemblyAttributes；默认通配是「工程目录递归」，会把这些生成文件扫进本工程，
-             造成 CS0579 重复特性。整目录排除（Compile Remove 不够：排除掉的仍留在 None 里）。 -->
-        <DefaultItemExcludes>$(DefaultItemExcludes);Editor/**</DefaultItemExcludes>
+        <!-- dotnet~/Editor/ 是嵌套的 Editor 工程，dotnet~/tests/ 是测试工程产物目录，它们各自的 obj/
+             会生成 AssemblyInfo / AssemblyAttributes；默认通配是「工程目录递归」，会把这些生成文件
+             扫进本工程，造成 CS0579 重复特性。整目录排除（Compile Remove 不够：排除掉的仍留在 None 里）。 -->
+        <DefaultItemExcludes>$(DefaultItemExcludes);Editor/**;tests/**</DefaultItemExcludes>
     </PropertyGroup>
 
     <!-- 工程放在 dotnet~/（Unity 忽略 ~ 结尾目录），源码在仓库根的 Runtime/。

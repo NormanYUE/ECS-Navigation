@@ -4,6 +4,16 @@ All notable changes to Ember Navigation.
 
 [English](CHANGELOG_EN.md)
 
+## [0.8.2] — 2026-12-16 — 测试构建输出移出 Unity 可见包目录
+
+### Fixed
+
+- **Unity 不可变包缺 `.meta` 警告**：新增 `tests/Directory.Build.props` 将 `.NET` 测试工程的 `bin` / `obj` 输出重定向到被 Unity 忽略的 `dotnet~/tests/Ember.Navigation.Tests/` 目录，并在运行时工程排除 `tests/**` 防止测试生成源码被默认通配编入运行库；清理旧产物后 Unity 不再为包内 `tests/Ember.Navigation.Tests/bin` 与 `obj` 中缺少 `.meta` 的文件发出警告。
+
+### Changed
+
+- **依赖更新**：同步精确依赖为 `com.ember.core` 2.3.2、`com.ember.collision` 1.2.2；`com.ember.ecs` 保持 1.17.0。本版本导航运行时、公开 API 与默认行为不变。
+
 ## [0.8.1] — 2026-12-16 — 同步依赖版本
 
 ### Changed

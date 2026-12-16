@@ -14,9 +14,9 @@ Add the dependency to your `manifest.json`:
 "com.ember.navigation": "https://github.com/NormanYUE/ECS-Navigation.git"
 ```
 
-Depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.3.1 and `com.ember.collision` 1.2.1.
+Depends on `com.ember.ecs` 1.17.0, `com.ember.core` 2.3.2 and `com.ember.collision` 1.2.2.
 
-> **Dependencies and performance note (0.8.1)**: this release only aligns `com.ember.core` 2.3.1 and `com.ember.collision` 1.2.1; Navigation runtime behavior is unchanged. For the upstream performance updates, consume lifetime events read-only after their ticker runs (do not cache across ticks or dispose them), and hold the contact index as a single caller-owned instance: `Rebuild` as needed, `Dispose` when done, and dispose query output containers.
+> **Dependency and build note (0.8.2)**: this release aligns `com.ember.core` 2.3.2 and `com.ember.collision` 1.2.2 and moves `.NET` test build outputs to the Unity-ignored `dotnet~/tests/` directory; Navigation runtime behavior is unchanged. For the upstream performance updates, consume lifetime events read-only after their ticker runs (do not cache across ticks or dispose them), and hold the contact index as a single caller-owned instance: `Rebuild` as needed, `Dispose` when done, and dispose query output containers.
 
 > **Unity 2022 cannot pull this on Apple Silicon with CLT 27.0**: the UPM helper process is x86_64 while
 > the new CLT ships an arm64-only `libxcrun`. Install a forwarding shim or move to Unity 6.

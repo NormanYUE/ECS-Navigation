@@ -1,0 +1,10 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- 仓库根即 UPM 包根，dotnet 测试产物不能落在 tests/ 下：Unity 会把 bin/obj 当包内资源，在不可变包目录里对缺失的 .meta 报错。dotnet~/ 以 ~ 结尾，Unity 不导入。 -->
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../dotnet~/tests/Ember.Navigation.Tests/obj/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../dotnet~/tests/Ember.Navigation.Tests/bin/</BaseOutputPath>
+    <MSBuildProjectExtensionsPath>$(MSBuildThisFileDirectory)../dotnet~/tests/Ember.Navigation.Tests/obj/</MSBuildProjectExtensionsPath>
+  </PropertyGroup>
+
+</Project>
