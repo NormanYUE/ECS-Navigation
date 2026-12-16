@@ -4,6 +4,16 @@ All notable changes to Ember Navigation.
 
 [中文](CHANGELOG.md)
 
+## [0.8.2] — 2026-12-16 — Move test build output out of Unity-visible package directories
+
+### Fixed
+
+- **Missing `.meta` warnings in immutable Unity packages**: added `tests/Directory.Build.props` to redirect `.NET` test project `bin` / `obj` outputs to the Unity-ignored `dotnet~/tests/Ember.Navigation.Tests/` directory, and excluded `tests/**` from the runtime project so generated test sources are not compiled into the runtime assembly by default globbing; after removing old artifacts, Unity no longer warns about files without `.meta` under `tests/Ember.Navigation.Tests/bin` and `obj`.
+
+### Changed
+
+- **Dependency update**: align exact dependencies to `com.ember.core` 2.3.2 and `com.ember.collision` 1.2.2; `com.ember.ecs` stays at 1.17.0. Navigation runtime, public API and default behavior are unchanged in this release.
+
 ## [0.8.1] — 2026-12-16 — Dependency version alignment
 
 ### Changed
